@@ -165,14 +165,14 @@ export interface PaintSwatch {
 }
 
 export const PAINT_SWATCHES: PaintSwatch[] = [
-  { name: 'VeilSide Мандарин', bodyHex: 0xe86a17, roofHex: 0x161b29, accentHex: 0x161b29, roughness: 0.30, metalness: 0.18 },
-  { name: 'Bayside Синій', bodyHex: 0x1d4ed8, roofHex: 0x2563eb, accentHex: 0xe2e8f0, roughness: 0.28, metalness: 0.22 },
-  { name: 'Midnight Пурпур', bodyHex: 0x5b21b6, roofHex: 0x6d28d9, accentHex: 0xc084fc, roughness: 0.28, metalness: 0.24 },
-  { name: 'Panda Trueno Білий', bodyHex: 0xf1f5f9, roofHex: 0xf8fafc, accentHex: 0x171c2b, roughness: 0.36, metalness: 0.08 },
-  { name: 'Toretto Чорний Глянець', bodyHex: 0x171b26, roofHex: 0x1d2230, accentHex: 0xcbd5e1, roughness: 0.26, metalness: 0.28 },
-  { name: 'Eclipse Лайм 2001', bodyHex: 0x65a30d, roofHex: 0x84cc16, accentHex: 0x171c2b, roughness: 0.28, metalness: 0.20 },
-  { name: 'Shibuya Червоний', bodyHex: 0xdc2626, roofHex: 0xef4444, accentHex: 0xfef2f2, roughness: 0.28, metalness: 0.22 },
-  { name: 'Top Secret Золотий', bodyHex: 0xd99b26, roofHex: 0xeab308, accentHex: 0x171c2b, roughness: 0.26, metalness: 0.30 },
+  { name: 'VeilSide Мандарин', bodyHex: 0xe86a17, roofHex: 0xe86a17, accentHex: 0x161b29, roughness: 0.28, metalness: 0.24 },
+  { name: 'Bayside Синій', bodyHex: 0x2563eb, roofHex: 0x2563eb, accentHex: 0xe2e8f0, roughness: 0.26, metalness: 0.30 },
+  { name: '2F2F Сріблястий Шампань', bodyHex: 0xcbbfb0, roofHex: 0xd4c9ba, accentHex: 0x1e40af, roughness: 0.24, metalness: 0.42 },
+  { name: 'Panda Trueno Білий', bodyHex: 0xebe6df, roofHex: 0xf2ede6, accentHex: 0x171c2b, roughness: 0.32, metalness: 0.12 },
+  { name: 'Toretto Чорний Глянець', bodyHex: 0x1d2330, roofHex: 0x232a3a, accentHex: 0xcbd5e1, roughness: 0.24, metalness: 0.36 },
+  { name: 'Eclipse Лайм 2001', bodyHex: 0x65a30d, roofHex: 0x65a30d, accentHex: 0x171c2b, roughness: 0.28, metalness: 0.22 },
+  { name: 'Shibuya Рубін', bodyHex: 0xc83232, roofHex: 0xc83232, accentHex: 0xfef2f2, roughness: 0.26, metalness: 0.26 },
+  { name: 'Top Secret Золотий', bodyHex: 0xd49b35, roofHex: 0xd49b35, accentHex: 0x171c2b, roughness: 0.24, metalness: 0.35 },
 ];
 
 export interface NeonPreset {
@@ -259,25 +259,16 @@ export interface TuningConfig {
   liveryIndex: number;
 }
 
-export function createDefaultTuning(carIndex = 1): TuningConfig {
-  const spec = CAR_CATALOG[carIndex] ?? CAR_CATALOG[1];
+export function createDefaultTuning(carIndex = 4): TuningConfig {
+  const spec = CAR_CATALOG[carIndex] ?? CAR_CATALOG[4];
   return {
     carIndex,
     engineLevel: 2,
-    aeroStage: 2,
+    aeroStage: 1,
     suspension: 'street',
-    paintIndex: spec.defaultPaintIdx,
-    neonIndex: spec.defaultNeonIdx,
+    paintIndex: spec.id === 'r34' ? 2 : spec.defaultPaintIdx, // Теплий 2F2F Сріблястий Шампань для ідеальної читабельності в ночі як на фото!
+    neonIndex: 0,
     rimIndex: spec.id === 'charger' || spec.id === 'r34' ? 1 : 0,
-    liveryIndex:
-      spec.id === 's15'
-        ? 2
-        : spec.id === 'ae86'
-          ? 1
-          : spec.id === 'charger'
-            ? 3
-            : spec.id === 'supra'
-              ? 4
-              : 0,
+    liveryIndex: spec.id === 'charger' ? 3 : 0,
   };
 }

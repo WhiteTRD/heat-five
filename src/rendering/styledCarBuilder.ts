@@ -108,23 +108,33 @@ export function buildStyledCar(
 
   const sideBodyMat = new THREE.MeshStandardMaterial({
     map: sideTex,
-    roughness: 0.28,
-    metalness: 0.36,
+    roughness: 0.26,
+    metalness: 0.38,
+    envMapIntensity: 1.35,
   });
   const topBodyMat = new THREE.MeshStandardMaterial({
     map: topTex,
-    roughness: 0.24,
+    roughness: 0.22,
     metalness: 0.42,
+    envMapIntensity: 1.35,
   });
   const hoodPanelMat = new THREE.MeshStandardMaterial({
     map: hoodTex,
-    roughness: hasCarbonHood ? 0.46 : 0.25,
-    metalness: hasCarbonHood ? 0.22 : 0.40,
+    roughness: hasCarbonHood ? 0.44 : 0.22,
+    metalness: hasCarbonHood ? 0.22 : 0.42,
+    envMapIntensity: 1.45,
   });
   const glassMat = new THREE.MeshStandardMaterial({
     map: glassTex,
-    roughness: 0.12,
+    roughness: 0.08,
+    metalness: 0.28,
+    envMapIntensity: 1.20,
+  });
+  const darkRoofGlassMat = new THREE.MeshStandardMaterial({
+    color: 0x121821,
+    roughness: 0.14,
     metalness: 0.35,
+    envMapIntensity: 1.15,
   });
   const darkTrimMat = new THREE.MeshStandardMaterial({
     color: 0x141821,
@@ -150,16 +160,17 @@ export function buildStyledCar(
     depthWrite: false,
   });
   const headLightMat = new THREE.MeshBasicMaterial({
-    color: 0xfff3d1,
+    color: new THREE.Color(3.4, 2.75, 1.95),
   });
-  const amberSignalMat = new THREE.MeshBasicMaterial({ color: 0xff9f1c });
-  const tailLightMat = new THREE.MeshBasicMaterial({ color: 0xff1e2d });
+  const amberSignalMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 1.25, 0.22) });
+  const tailLightMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.4, 0.26, 0.12) });
 
   disposables.push(
     sideBodyMat,
     topBodyMat,
     hoodPanelMat,
     glassMat,
+    darkRoofGlassMat,
     darkTrimMat,
     chromeMetalMat,
     redAccentMat,
@@ -191,7 +202,7 @@ export function buildStyledCar(
   const stations = buildModelStations(spec, W, L, rideBaseY, frontZ, rearZ, wheelR, tuning.aeroStage);
 
   // 3. ЗБИРАЄМО ЧИСТІ ОКРЕМІ ПАНЕЛІ КУЗОВА БЕЗ РОЗРИВІВ UV!
-  const { sideGeo, hoodGeo, deckGeo, hullOutlineGeo } = buildSplitBodyPanels(
+  const { sideGeo, hoodGeo, deckGeo } = buildSplitBodyPanels(
     stations,
     spec,
     W,
@@ -204,7 +215,7 @@ export function buildStyledCar(
     zRearGlassEnd
   );
 
-  disposables.push(sideGeo, hoodGeo, deckGeo, hullOutlineGeo);
+  disposables.push(sideGeo, hoodGeo, deckGeo);
 
   const sideMesh = new THREE.Mesh(sideGeo, sideBodyMat);
   sideMesh.castShadow = true;
@@ -238,7 +249,7 @@ export function buildStyledCar(
   );
   disposables.push(pillarsGeo, glassPanelGeo, trimWindowGeo);
 
-  const pillarsMesh = new THREE.Mesh(pillarsGeo, paint.roofHex === paint.bodyHex ? topBodyMat : darkTrimMat);
+  const pillarsMesh = new THREE.Mesh(pillarsGeo, darkRoofGlassMat);
   pillarsMesh.castShadow = true;
   const glassMesh = new THREE.Mesh(glassPanelGeo, glassMat);
   const winTrimMesh = new THREE.Mesh(trimWindowGeo, darkTrimMat);
@@ -416,7 +427,6 @@ function buildSplitBodyPanels(
   sideGeo: THREE.BufferGeometry;
   hoodGeo: THREE.BufferGeometry;
   deckGeo: THREE.BufferGeometry;
-  hullOutlineGeo: THREE.BufferGeometry;
 } {
   const sideTris: number[] = [];
   const sideUvs: number[] = [];
@@ -546,20 +556,7 @@ function buildSplitBodyPanels(
   const hoodGeo = makePanelGeo(hoodTris, hoodUvs);
   const deckGeo = makePanelGeo(deckTris, deckUvs);
 
-  // Зовнішній тонкий інк-силует кузова (BackSide роздутий на 1.6 см)
-  const hullClone = mergeSafe([sideGeo.clone(), hoodGeo.clone(), deckGeo.clone()])!;
-  const hPos = hullClone.getAttribute('position');
-  const hNorm = hullClone.getAttribute('normal');
-  for (let k = 0; k < hPos.count; k++) {
-    hPos.setXYZ(
-      k,
-      hPos.getX(k) + hNorm.getX(k) * 0.017,
-      hPos.getY(k) + hNorm.getY(k) * 0.017,
-      hPos.getZ(k) + hNorm.getZ(k) * 0.017
-    );
-  }
-
-  return { sideGeo, hoodGeo, deckGeo, hullOutlineGeo: hullClone };
+  return { sideGeo, hoodGeo, deckGeo };
 }
 
 function buildCabinGreenhouse(
@@ -1211,20 +1208,21 @@ function createTopDeckGouacheTexture(
       ctx.fillRect(86, 0, 28, 256);
       ctx.fillRect(142, 0, 28, 256);
     }
+
+    // Витончені скульптурні ребра жорсткості капота (замість чорних прямокутників!)
+    ctx.strokeStyle = 'rgba(255, 248, 238, 0.22)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(64, 16);
+    ctx.lineTo(54, 240);
+    ctx.moveTo(192, 16);
+    ctx.lineTo(202, 240);
+    ctx.stroke();
   }
 
-  // Жінки жабер вентиляції капота для турбо-версій S15 / Supra / R34
-  if (carId === 's15' || carId === 'supra' || carId === 'r34') {
-    ctx.fillStyle = 'rgba(15, 20, 32, 0.55)';
-    ctx.fillRect(62, 108, 38, 10);
-    ctx.fillRect(62, 128, 38, 10);
-    ctx.fillRect(156, 108, 38, 10);
-    ctx.fillRect(156, 128, 38, 10);
-  }
-
-  // Тонкий графічний шов крил по боках капота (x = 0..4, x = 252..256)
-  ctx.strokeStyle = 'rgba(16, 22, 36, 0.85)';
-  ctx.lineWidth = 6;
+  // Тонкий делікатний автомобільний зазор крил по краях
+  ctx.strokeStyle = 'rgba(18, 24, 34, 0.42)';
+  ctx.lineWidth = 3;
   ctx.strokeRect(0, 0, 256, 256);
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -1234,7 +1232,7 @@ function createTopDeckGouacheTexture(
 }
 
 /**
- * Ілюстративне гуашеве скло вікон із холодним відблиском вечірнього неба та золотим штрихом ліхтарів!
+ * Глибоке тоноване автомобільне скло з м'яким теплим відблиском торпедо біля основи лобового скла (1:1 аерофото референсу!)
  */
 function createGouacheWindowTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -1243,40 +1241,29 @@ function createGouacheWindowTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d')!;
 
   const g = ctx.createLinearGradient(0, 0, 0, 256);
-  g.addColorStop(0, '#142038');
-  g.addColorStop(0.6, '#1d2d4a');
-  g.addColorStop(1, '#263b5e');
+  g.addColorStop(0, '#0d131c');
+  g.addColorStop(0.76, '#131d2b');
+  g.addColorStop(1, '#1b283a');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 256, 256);
 
-  // Силуети двох спортивних ковшів Recaro ледь видні за склом
-  ctx.fillStyle = 'rgba(14, 20, 34, 0.65)';
+  // Ледь помітні силуети сидінь у глибині салону
+  ctx.fillStyle = 'rgba(8, 12, 18, 0.72)';
   ctx.beginPath();
-  ctx.roundRect(46, 95, 58, 140, 16);
-  ctx.roundRect(152, 95, 58, 140, 16);
+  ctx.roundRect(50, 86, 54, 134, 16);
+  ctx.roundRect(152, 86, 54, 134, 16);
   ctx.fill();
 
-  // Дві характерні діагональні гуашеві смуги відблиску (небо + теплий вуличний ліхтар!)
-  ctx.fillStyle = 'rgba(148, 182, 228, 0.34)';
-  ctx.beginPath();
-  ctx.moveTo(32, 0);
-  ctx.lineTo(86, 0);
-  ctx.lineTo(176, 256);
-  ctx.lineTo(122, 256);
-  ctx.closePath();
-  ctx.fill();
+  // Тепла смужка світла приладів / обігріву вздовж нижньої кромки скла (як теплий золотистий блік лобового скла на фото!)
+  const dashGlow = ctx.createLinearGradient(0, 226, 0, 256);
+  dashGlow.addColorStop(0, 'rgba(255, 224, 178, 0.0)');
+  dashGlow.addColorStop(0.65, 'rgba(255, 224, 178, 0.32)');
+  dashGlow.addColorStop(1, 'rgba(255, 232, 196, 0.55)');
+  ctx.fillStyle = dashGlow;
+  ctx.fillRect(18, 224, 220, 32);
 
-  ctx.fillStyle = 'rgba(255, 208, 128, 0.24)';
-  ctx.beginPath();
-  ctx.moveTo(104, 0);
-  ctx.lineTo(126, 0);
-  ctx.lineTo(216, 256);
-  ctx.lineTo(194, 256);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.strokeStyle = '#111726';
-  ctx.lineWidth = 10;
+  ctx.strokeStyle = '#0c111a';
+  ctx.lineWidth = 6;
   ctx.strokeRect(0, 0, 256, 256);
 
   const tex = new THREE.CanvasTexture(canvas);

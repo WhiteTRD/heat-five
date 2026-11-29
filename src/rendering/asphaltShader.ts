@@ -225,33 +225,44 @@ export function createWetAsphaltMaterial(
 export function buildProceduralNightEnvMap(renderer: THREE.WebGLRenderer): THREE.Texture {
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envScene = new THREE.Scene();
-  envScene.background = new THREE.Color(0x202942);
+  envScene.background = new THREE.Color(0x1f2d3d);
 
-  const skyGeo = new THREE.SphereGeometry(40, 16, 12);
+  const skyGeo = new THREE.SphereGeometry(40, 20, 14);
+  const pos = skyGeo.getAttribute('position');
+  const cols = new Float32Array(pos.count * 3);
+  const cBot = new THREE.Color(0x0f1620);
+  const cMid = new THREE.Color(0x1b293b);
+  const cTop = new THREE.Color(0x2d435e);
+  const tmp = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const ny = Math.max(-1, Math.min(1, pos.getY(i) / 40));
+    if (ny >= 0) tmp.copy(cMid).lerp(cTop, Math.pow(ny, 0.7));
+    else tmp.copy(cMid).lerp(cBot, Math.min(1, -ny * 1.5));
+    cols[i * 3] = tmp.r;
+    cols[i * 3 + 1] = tmp.g;
+    cols[i * 3 + 2] = tmp.b;
+  }
+  skyGeo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
   const skyMat = new THREE.MeshBasicMaterial({
-    color: 0x2a3656,
+    vertexColors: true,
     side: THREE.BackSide,
   });
   envScene.add(new THREE.Mesh(skyGeo, skyMat));
 
-  const glowColors = [0xffc878, 0x82baff, 0xff5c8a, 0xffe4ad, 0x6ce0ff];
-  for (let i = 0; i < 12; i++) {
-    const angle = (i / 12) * Math.PI * 2;
-    const panel = new THREE.Mesh(
-      new THREE.PlaneGeometry(8, 10),
-      new THREE.MeshBasicMaterial({
-        color: glowColors[i % glowColors.length],
-        side: THREE.DoubleSide,
-      })
-    );
-    panel.position.set(Math.cos(angle) * 28, 4, Math.sin(angle) * 28);
-    panel.lookAt(0, 2, 0);
-    envScene.add(panel);
-  }
+  // Стриманий нічний зеніт для благородного металевого бліку на кузові та склі авто без засвічення рельєфу
+  const mistCanopy = new THREE.Mesh(
+    new THREE.PlaneGeometry(34, 34),
+    new THREE.MeshBasicMaterial({ color: 0x3b506b, side: THREE.DoubleSide })
+  );
+  mistCanopy.rotation.x = Math.PI * 0.5;
+  mistCanopy.position.y = 26;
+  envScene.add(mistCanopy);
 
-  const rt = pmrem.fromScene(envScene, 0.04);
+  const rt = pmrem.fromScene(envScene, 0.06);
   pmrem.dispose();
   skyGeo.dispose();
   skyMat.dispose();
+  mistCanopy.geometry.dispose();
+  (mistCanopy.material as THREE.Material).dispose();
   return rt.texture;
 }

@@ -45,11 +45,11 @@ export class StyleLabStage {
     this.disposables.push(shadowTex);
 
     const poses: { x: number; z: number; yaw: number; steer: number; snowCoat: number }[] = [
-      { x: 5.2, z: 26.5, yaw: 0.30, steer: 0.18, snowCoat: 0.45 },   // Trueno AE86
-      { x: 2.0, z: 20.8, yaw: 0.34, steer: -0.22, snowCoat: 0.38 },  // Silvia S15 Spec-R
-      { x: 0.4, z: 14.8, yaw: 0.24, steer: 0.15, snowCoat: 0.52 },   // 1970 Charger R/T
-      { x: -1.6, z: 8.8, yaw: 0.08, steer: -0.18, snowCoat: 0.42 },  // Supra Mk4 RZ
-      { x: -0.8, z: 2.6, yaw: -0.16, steer: 0.24, snowCoat: 0.62 },  // Skyline GT-R R34 AWD
+      { x: 13.8, z: 68.5, yaw: 0.25, steer: 0.16, snowCoat: 0.42 },  // Trueno AE86
+      { x: 11.4, z: 62.0, yaw: 0.26, steer: -0.18, snowCoat: 0.36 }, // Silvia S15 Spec-R
+      { x: 9.6, z: 55.5, yaw: 0.24, steer: 0.14, snowCoat: 0.48 },   // 1970 Charger R/T
+      { x: 7.5, z: 49.0, yaw: 0.22, steer: -0.16, snowCoat: 0.40 },  // Supra Mk4 RZ
+      { x: 5.8, z: 42.5, yaw: 0.20, steer: 0.20, snowCoat: 0.54 },   // Skyline GT-R R34 AWD
     ];
 
     for (let i = 0; i < CAR_CATALOG.length; i++) {

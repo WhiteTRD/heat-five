@@ -130,11 +130,11 @@ export interface SurfaceSample {
   onSidewalk: boolean;
 }
 
-// Старт на засніженій лісовій просіці — дивиться прямо вздовж звивистої лісової колії (1:1 фото референсу!)
+// Старт на плавній S-дузі засніженого лісу (попереду 75+ м відкритого коридору й м'якого лівого-правого вигину 1:1 як на фото!)
 export const SPAWN_POSE = {
-  x: 4.0,
-  z: 28.0,
-  yaw: 0.29,
+  x: 13.5,
+  z: 70.0,
+  yaw: 0.25,
 };
 
 export interface CityDistrictLayout {
@@ -180,103 +180,96 @@ export function sampleSplinePoints(
   return out;
 }
 
-/**
- * ЕТАП 1 (ПОСТУПОВА РОЗРОБКА):
- * Концентрований нічний лісовий і гірський маршрут 156x156 м із густим засніженим хвойним лісом:
- * 1) Засніжений лісовий шлях (як на референсному фото) ->
- * 2) Розтала лісова багнюка та торф'яне болото ->
- * 3) Чисте швидкісне гірське асфальтове шосе!
- */
 export function createTestDistrictLayout(): CityDistrictLayout {
-  const halfExtent = 78;
+  const halfExtent = 150;
   const rng = new SeededRNG(77421);
 
   const mainLoopPoints: [number, number][] = [
-    [8, 48],
-    [4, 28],
-    [-2, 8],
-    [3, -14],
-    [-4, -36],
-    [-22, -52],
-    [-44, -42],
-    [-54, -18],
-    [-48, 12],
-    [-36, 38],
-    [-14, 54],
+    [22, 108],
+    [14, 72],
+    [3, 30],
+    [10, -16],
+    [-4, -64],
+    [-42, -104],
+    [-92, -92],
+    [-114, -42],
+    [-104, 22],
+    [-78, 84],
+    [-26, 116],
   ];
 
   const roads: RoadSplineSpec[] = [
     {
       id: 'stage1_forest_loop',
       closed: true,
-      width: 7.6,
+      width: 9.2,
       kind: 'asphalt',
       points: mainLoopPoints,
     },
   ];
 
-  const sampledLoop = sampleSplinePoints(roads[0], 1.2);
+  const sampledLoop = sampleSplinePoints(roads[0], 0.85);
   const trees: TreeSpawn[] = [];
 
-  // 1. ЩІЛЬНІ СТІНИ ВИСОКИХ ЗАСНІЖЕНИХ ЯЛИН УЗДОВЖ САМОЇ КРОМКИ ЛІСОВОЇ ДОРОГИ (1:1 коридор із фото референсу!)
-  for (let i = 0; i < sampledLoop.length; i += 2) {
+  // 1. ЩІЛЬНІ КОЛОНИ ЗАСНІЖЕНИХ СКАНДИНАВСЬКИХ ЯЛИН УЗДОВЖ БРОВОК (1:1 пропорції референсного фото!):
+  // Вузькі конічні крони (радіус ~1.5 м) стоять густо одразу за сніговими буртами (від 4.7 м від осі снігової дороги),
+  // не нависаючи над самою машиною в аеро-камері й не блокуючи огляд!
+  for (let i = 0; i < sampledLoop.length; i += 1) {
     const p = sampledLoop[i];
     const u = i / sampledLoop.length;
     const nx = -p.tz;
     const nz = p.tx;
 
-    // На асфальтовому шосе коридор трохи ширший (7.5 м), а на засніженій лісовій стежці гілки нависають близько (5.1 м)!
-    const isHighway = u > 0.68;
-    const isBog = u > 0.36 && u <= 0.68;
-    const minClear = isHighway ? 7.2 : isBog ? 6.2 : 5.0;
+    const isHighway = u > 0.67;
+    const isBog = u > 0.36 && u <= 0.67;
+    const minTrunkClear = isHighway ? 7.6 : isBog ? 7.5 : 4.75;
 
     for (const side of [-1, 1]) {
-      // Перший ряд ялин біля самої дороги
-      const off1 = minClear + rng.range(0.2, 2.2);
-      const tx1 = p.x + nx * side * off1 + rng.range(-0.6, 0.6);
-      const tz1 = p.z + nz * side * off1 + rng.range(-0.6, 0.6);
+      const off1 = minTrunkClear + rng.range(0.15, 2.35);
+      const tx1 = p.x + nx * side * off1 + rng.range(-0.65, 0.65);
+      const tz1 = p.z + nz * side * off1 + rng.range(-0.65, 0.65);
 
-      if (!isTooCloseToRoad(tx1, tz1, sampledLoop, minClear - 0.35)) {
+      if (!isTooCloseToRoad(tx1, tz1, sampledLoop, minTrunkClear - 0.15)) {
+        const isBareTwig = rng.next() < 0.16;
         trees.push({
           x: tx1,
           z: tz1,
-          kind: 'pine',
-          scale: rng.range(0.92, 1.48),
-          tintHex: 0x162638,
-          colliderRadius: 0.55,
-          snowLoad: isBog ? rng.range(0.18, 0.48) : rng.range(0.68, 1.0),
+          kind: isBareTwig ? 'willow' : 'pine',
+          scale: rng.range(0.86, 1.24),
+          tintHex: 0x223347,
+          colliderRadius: 0.36,
+          snowLoad: isBog ? rng.range(0.45, 0.75) : rng.range(0.80, 1.0),
         });
       }
 
-      // Другий щільний ешелон лісу позаду першого ряду (глибока північна хаща без пустот!)
-      const off2 = minClear + rng.range(3.2, 7.5);
+      const off2 = minTrunkClear + rng.range(2.8, 6.8);
       const tx2 = p.x + nx * side * off2 + rng.range(-1.2, 1.2);
       const tz2 = p.z + nz * side * off2 + rng.range(-1.2, 1.2);
-      if (!isTooCloseToRoad(tx2, tz2, sampledLoop, minClear + 1.2)) {
+      if (!isTooCloseToRoad(tx2, tz2, sampledLoop, minTrunkClear + 1.8)) {
         trees.push({
           x: tx2,
           z: tz2,
-          kind: 'pine',
-          scale: rng.range(1.05, 1.68),
-          tintHex: 0x111f30,
-          colliderRadius: 0.62,
-          snowLoad: isBog ? rng.range(0.25, 0.55) : rng.range(0.72, 1.0),
+          kind: rng.next() < 0.14 ? 'willow' : 'pine',
+          scale: rng.range(0.92, 1.38),
+          tintHex: 0x1e2e40,
+          colliderRadius: 0.38,
+          snowLoad: isBog ? rng.range(0.45, 0.75) : rng.range(0.80, 1.0),
         });
       }
     }
   }
 
-  // 2. ЗАПОВНЕННЯ ДАЛЬНЬОГО ЛІСОВОГО МАСИВУ НАВКОЛО МАРШРУТУ (щоб у кожному кутку кадру стояв густий темний бір!)
+  // 2. БЕЗКРАЄ ГУСТЕ МОРЕ СКАНДИНАВСЬКОЇ ТАЙГИ ПО ВСІЙ ПЛОЩІ 300x300 М (~3850 дерев в 2 інстанс-викликах!)
   let attempts = 0;
-  while (trees.length < 980 && attempts < 5500) {
+  while (trees.length < 3850 && attempts < 18000) {
     attempts++;
     const tx = rng.range(-halfExtent + 3, halfExtent - 3);
     const tz = rng.range(-halfExtent + 3, halfExtent - 3);
 
-    if (isTooCloseToRoad(tx, tz, sampledLoop, 6.8)) continue;
+    if (isTooCloseToRoad(tx, tz, sampledLoop, 7.8)) continue;
 
     let tooCloseTree = false;
-    for (let k = Math.max(0, trees.length - 120); k < trees.length; k++) {
+    for (let k = Math.max(0, trees.length - 140); k < trees.length; k++) {
       const ex = trees[k];
       if ((tx - ex.x) * (tx - ex.x) + (tz - ex.z) * (tz - ex.z) < 5.2) {
         tooCloseTree = true;
@@ -285,15 +278,14 @@ export function createTestDistrictLayout(): CityDistrictLayout {
     }
     if (tooCloseTree) continue;
 
-    const inBogWest = tx < -16 && tz < -8;
     trees.push({
       x: tx,
       z: tz,
-      kind: 'pine',
-      scale: rng.range(0.88, 1.72),
-      tintHex: 0x101d2e,
-      colliderRadius: 0.58,
-      snowLoad: inBogWest ? rng.range(0.25, 0.60) : rng.range(0.65, 1.0),
+      kind: rng.next() < 0.14 ? 'willow' : 'pine',
+      scale: rng.range(0.88, 1.44),
+      tintHex: 0x1d2d3f,
+      colliderRadius: 0.38,
+      snowLoad: rng.range(0.70, 1.0),
     });
   }
 
@@ -301,7 +293,7 @@ export function createTestDistrictLayout(): CityDistrictLayout {
   return {
     halfExtent,
     cellPitch: (halfExtent * 2) / gridRes,
-    roadWidth: 7.6,
+    roadWidth: 9.2,
     sidewalkWidth: 0,
     buildings: [],
     parkedCars: [],

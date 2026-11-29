@@ -336,17 +336,17 @@ export class GameHud {
     const by = 236;
     const bR = 62;
 
-    // 1. Корпус будильника BOOST
+    // 1. Корпус будильника BOOST (тепла приглушена скандинавська підсвітка замість кислотного ціану!)
     const bBg = ctx.createRadialGradient(bx, by, 8, bx, by, bR);
-    bBg.addColorStop(0, '#141b2d');
-    bBg.addColorStop(0.88, '#0b101d');
-    bBg.addColorStop(1, '#29354f');
+    bBg.addColorStop(0, 'rgba(26, 36, 50, 0.88)');
+    bBg.addColorStop(0.88, 'rgba(16, 23, 34, 0.90)');
+    bBg.addColorStop(1, 'rgba(58, 76, 98, 0.85)');
     ctx.fillStyle = bBg;
     ctx.beginPath();
     ctx.arc(bx, by, bR, 0, Math.PI * 2);
     ctx.fill();
-    ctx.lineWidth = 3.5;
-    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 2.0;
+    ctx.strokeStyle = 'rgba(148, 168, 192, 0.35)';
     ctx.stroke();
 
     const bStart = Math.PI * 0.78;
@@ -355,15 +355,15 @@ export class GameHud {
       const frac = i / 10;
       const a = bStart + (bEnd - bStart) * frac;
       const inner = i % 5 === 0 ? bR - 14 : bR - 9;
-      ctx.strokeStyle = frac > 0.7 ? '#ff4d2a' : '#94a3b8';
-      ctx.lineWidth = i % 5 === 0 ? 2.5 : 1.5;
+      ctx.strokeStyle = frac > 0.7 ? '#c95458' : '#94a8bf';
+      ctx.lineWidth = i % 5 === 0 ? 2.2 : 1.3;
       ctx.beginPath();
       ctx.moveTo(bx + Math.cos(a) * inner, by + Math.sin(a) * inner);
       ctx.lineTo(bx + Math.cos(a) * (bR - 4), by + Math.sin(a) * (bR - 4));
       ctx.stroke();
     }
-    ctx.fillStyle = '#cbd5e1';
-    ctx.font = 'italic 700 13px sans-serif';
+    ctx.fillStyle = '#b8c7d9';
+    ctx.font = '700 11px sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText('BOOST', bx, by + 26);
 
@@ -373,28 +373,27 @@ export class GameHud {
     const nosR = R + 16;
     ctx.save();
     ctx.lineCap = 'round';
-    ctx.strokeStyle = 'rgba(15, 23, 42, 0.88)';
-    ctx.lineWidth = 11;
+    ctx.strokeStyle = 'rgba(22, 32, 46, 0.72)';
+    ctx.lineWidth = 8;
     ctx.beginPath();
     ctx.arc(cx, cy, nosR, nosEnd, nosStart, false);
     ctx.stroke();
-    ctx.fillStyle = '#00e5ff';
-    ctx.font = 'italic 800 13px sans-serif';
+    ctx.fillStyle = '#d9b89c';
+    ctx.font = '700 11px sans-serif';
     ctx.fillText('N2O', cx + Math.cos(nosStart + 0.16) * (nosR - 2), cy + Math.sin(nosStart + 0.16) * (nosR - 2));
     ctx.restore();
 
     // 3. Головний корпус тахометра 0..9 x1000 RPM
     const dialGrad = ctx.createRadialGradient(cx - 18, cy - 22, 12, cx, cy, R);
-    dialGrad.addColorStop(0, '#172036');
-    dialGrad.addColorStop(0.82, '#0c1221');
-    dialGrad.addColorStop(0.95, '#1e293b');
-    dialGrad.addColorStop(1, '#64748b');
+    dialGrad.addColorStop(0, 'rgba(28, 39, 54, 0.88)');
+    dialGrad.addColorStop(0.85, 'rgba(16, 23, 34, 0.92)');
+    dialGrad.addColorStop(1, 'rgba(54, 71, 92, 0.85)');
     ctx.fillStyle = dialGrad;
     ctx.beginPath();
     ctx.arc(cx, cy, R, 0, Math.PI * 2);
     ctx.fill();
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = 'rgba(148, 168, 192, 0.35)';
     ctx.stroke();
 
     const tStart = Math.PI * 0.76;
@@ -472,28 +471,28 @@ export class GameHud {
     const bStart = Math.PI * 0.78;
     const bEnd = Math.PI * 2.22;
 
-    // 1. Жива стрілка та показник BOOST (без важкого shadowBlur!)
+    // 1. Жива стрілка та показник BOOST (тепла кремова палітра!)
     ctx.font = '700 10px sans-serif';
-    ctx.fillStyle = '#38bdf8';
+    ctx.fillStyle = '#d9b89c';
     ctx.textAlign = 'center';
     ctx.fillText(`${(this.smoothNeedleBoost * 1.8).toFixed(1)} BAR`, bx, by + 40);
 
     const boostFrac = Math.max(0, Math.min(1, 0.22 + this.smoothNeedleBoost * 0.78));
     const bAng = bStart + (bEnd - bStart) * boostFrac;
-    ctx.strokeStyle = 'rgba(0, 229, 255, 0.26)';
-    ctx.lineWidth = 7.5;
+    ctx.strokeStyle = 'rgba(217, 184, 156, 0.25)';
+    ctx.lineWidth = 6.5;
     ctx.beginPath();
     ctx.moveTo(bx - Math.cos(bAng) * 10, by - Math.sin(bAng) * 10);
     ctx.lineTo(bx + Math.cos(bAng) * (bR - 10), by + Math.sin(bAng) * (bR - 10));
     ctx.stroke();
 
-    ctx.strokeStyle = '#00e5ff';
-    ctx.lineWidth = 3.0;
+    ctx.strokeStyle = '#ead8c8';
+    ctx.lineWidth = 2.6;
     ctx.stroke();
 
-    ctx.fillStyle = '#e2e8f0';
+    ctx.fillStyle = '#cbd5e1';
     ctx.beginPath();
-    ctx.arc(bx, by, 6, 0, Math.PI * 2);
+    ctx.arc(bx, by, 5.5, 0, Math.PI * 2);
     ctx.fill();
 
     // 2. Живе заповнення дуги N2O
@@ -504,29 +503,29 @@ export class GameHud {
     const nosActiveTop = nosStart - (nosStart - nosEnd) * nosFrac;
     ctx.save();
     ctx.lineCap = 'round';
-    ctx.strokeStyle = 'rgba(0, 229, 255, 0.24)';
-    ctx.lineWidth = 12;
+    ctx.strokeStyle = 'rgba(217, 184, 156, 0.22)';
+    ctx.lineWidth = 9;
     ctx.beginPath();
     ctx.arc(cx, cy, nosR, nosActiveTop, nosStart, false);
     ctx.stroke();
 
-    ctx.strokeStyle = car.isBoosting ? '#ffffff' : '#00e5ff';
-    ctx.lineWidth = 6.0;
+    ctx.strokeStyle = car.isBoosting ? '#fff3e6' : '#d9b89c';
+    ctx.lineWidth = 4.5;
     ctx.stroke();
     ctx.restore();
 
-    // 3. Цифри передачі та швидкості (L — коли ввімкнено Понижену передачу Low Gear!)
+    // 3. Цифри передачі та швидкості
     const isRev = car.vx * -Math.sin(car.yaw) + car.vz * -Math.cos(car.yaw) < -1.0;
     const gearStr = isRev ? 'R' : car.lowGear ? 'L' : String(car.gear);
     const speedStr = String(Math.round(car.speedKmh));
 
-    ctx.fillStyle = '#fbbf24';
-    ctx.font = 'italic 800 30px sans-serif';
+    ctx.fillStyle = '#e0a979';
+    ctx.font = '800 28px sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillText(gearStr, cx - 46, cy + 65);
+    ctx.fillText(gearStr, cx - 44, cy + 64);
 
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = 'italic 800 34px sans-serif';
+    ctx.fillStyle = '#f1e7df';
+    ctx.font = '800 32px sans-serif';
     ctx.textAlign = 'right';
     ctx.fillText(speedStr, cx + 48, cy + 63);
 
@@ -685,19 +684,9 @@ export class GameHud {
         this.currentTuning = {
           ...this.currentTuning,
           carIndex: idx,
-          paintIndex: car.defaultPaintIdx,
-          neonIndex: car.defaultNeonIdx,
-          suspension: 'street',
-          liveryIndex:
-            car.id === 's15'
-              ? 2
-              : car.id === 'ae86'
-                ? 1
-                : car.id === 'charger'
-                  ? 3
-                  : car.id === 'supra'
-                    ? 4
-                    : 0,
+          paintIndex: car.id === 'r34' ? 2 : car.defaultPaintIdx,
+          neonIndex: 0,
+          liveryIndex: car.id === 'charger' ? 3 : 0,
         };
         this.emitTuning();
         this.toggleStyleLab(false);
@@ -778,19 +767,9 @@ export class GameHud {
         this.currentTuning = {
           ...this.currentTuning,
           carIndex: idx,
-          paintIndex: c.defaultPaintIdx,
-          neonIndex: c.defaultNeonIdx,
-          suspension: 'street',
-          liveryIndex:
-            c.id === 's15'
-              ? 2
-              : c.id === 'ae86'
-                ? 1
-                : c.id === 'charger'
-                  ? 3
-                  : c.id === 'supra'
-                    ? 4
-                    : 0,
+          paintIndex: c.id === 'r34' ? 2 : c.defaultPaintIdx,
+          neonIndex: 0,
+          liveryIndex: c.id === 'charger' ? 3 : 0,
         };
         this.emitTuning();
       });
@@ -977,7 +956,12 @@ export class GameHud {
     this.tireBtnEl.textContent = `ШИНИ: ${tires.name}`;
     this.tireGarageBtnEl.textContent = `ШИНИ: ${tires.name}`;
 
-    this.cameraBtnEl.textContent = camMode === 'chase' ? '[C] КАМЕРА: НІЧНИЙ ДРОН' : '[C] КАМЕРА: КОЛЕСА/КОЛІЯ';
+    this.cameraBtnEl.textContent =
+      camMode === 'aerial'
+        ? '[C] КАМЕРА: НІЧНИЙ ДРОН'
+        : camMode === 'offroad'
+          ? '[C] КАМЕРА: КОЛІЯ'
+          : '[C] КАМЕРА: ДРАЙВ';
     this.muteBtnEl.textContent = muted ? '[M] ЗВУК: ВИМК' : '[M] ЗВУК: УВІМК';
     this.rotateBtnEl.classList.toggle('active', rotMode !== 'auto');
     void TIRE_COMPOUNDS;
@@ -999,14 +983,14 @@ export class GameHud {
     );
 
     if (car.dominantBiome === 'swamp_mud') {
-      this.terrainReadoutEl.textContent = `БОЛОТО · КОЛІЯ ${rutCm} СМ · ГЛИНА НА ШИНАХ ${mudPct}%`;
+      this.terrainReadoutEl.textContent = `БОЛОТО · КОЛІЯ ${rutCm} СМ · ГЛИНА ${mudPct}%`;
     } else if (car.dominantBiome === 'snow_verge') {
-      this.terrainReadoutEl.textContent = `СНІГ · КОЛІЯ ${rutCm} СМ · СНІГ НА ШИНАХ ${snowPct}%`;
+      this.terrainReadoutEl.textContent = `СНІГ · КОЛІЯ ${rutCm} СМ · НАЛИПАННЯ ${snowPct}%`;
     } else {
       this.terrainReadoutEl.textContent =
         mudPct > 8 || snowPct > 8
-          ? `АСФАЛЬТ · ОЧИЩЕННЯ ПРОТЕКТОРА (${Math.max(mudPct, snowPct)}%)`
-          : 'ГІРСЬКИЙ АСФАЛЬТ · ЧИСТИЙ ЗАЧІП';
+          ? `ШОСЕ · ОЧИЩЕННЯ ШИН (${Math.max(mudPct, snowPct)}%)`
+          : 'ГІРСЬКЕ ШОСЕ · ЧИСТИЙ АСФАЛЬТ';
     }
 
     this.scoreEl.textContent = car.totalScore.toLocaleString('uk-UA');
@@ -1018,14 +1002,10 @@ export class GameHud {
       this.comboBoxEl.classList.remove('visible');
     }
 
-    if (car.bellyScrape > 0.35 && car.speedKmh < 18) {
+    // Не спамимо банерами: підказка з'являється делікатно ТІЛЬКИ якщо гравець реально буксує в трясовині > 3.2 секунд!
+    if (car.boggedTimer > 3.2) {
       this.surfaceBannerEl.textContent =
-        car.diffLock && car.lowGear
-          ? 'ДНИЩЕ ЧЕРКАЄ КОЛІЮ · ПРАЦЮЙ КЕРМОМ АБО ПІДНІМИ КЛІРЕНС [G]'
-          : 'СІВ НА ДНИЩЕ В КОЛІЇ · УВІМКНИ DIFF LOCK [Q] ТА LOW GEAR [E]!';
-      this.surfaceBannerEl.className = 'hf-surface-alert show heat';
-    } else if (car.dominantBiome === 'swamp_mud' && car.wheels[2].slipRatio > 0.85 && !car.lowGear) {
-      this.surfaceBannerEl.textContent = 'СИЛЬНА ПРОБУКСОВКА ЗАРИВАЄ КОЛЕСА · СПРОБУЙ LOW [E] АБО БОЛОТЯНІ ШИНИ [T]';
+        'ПОРАДА: УВІМКНИ DIFF [Q] + LOW [E] І ПРАЦЮЙ КЕРМОМ ВЛІВО-ВПРАВО (АБО ОБЕРИ ЛІФТ +7 СМ У GARAGE [G])';
       this.surfaceBannerEl.className = 'hf-surface-alert show hydro';
     } else {
       this.surfaceBannerEl.className = 'hf-surface-alert';

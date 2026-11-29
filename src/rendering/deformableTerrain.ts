@@ -6,13 +6,13 @@ export type TerrainZoneKind = 'snow' | 'mud' | 'asphalt';
 export interface DeformableSample {
   zone: TerrainZoneKind;
   baseHeight: number;
-  rutOffset: number;      // м (від'ємне = втиснута колія, додатне = видавлений валик снігу/грязюки)
-  worldHeight: number;    // baseHeight + rutOffset
-  softness: number;       // 0 = твердий асфальт, 0.45 = сніг на дорозі, 0.75 = замет, 0.95 = глибока трясовина
-  rutWear: number;        // 0..1 наскільки протектор продер покриття до ґрунту/води
-  waterLevel: number;     // 0..1 стояча вода на дні колії (в болоті)
-  snowAmount: number;     // 0..1 частка снігу
-  mudAmount: number;      // 0..1 частка грязюки/торфу
+  rutOffset: number;
+  worldHeight: number;
+  softness: number;
+  rutWear: number;
+  waterLevel: number;
+  snowAmount: number;
+  mudAmount: number;
 }
 
 export interface ForestLoopPoint {
@@ -29,36 +29,49 @@ export interface ForestLoopPoint {
 }
 
 /**
- * Справжня деформована поверхня рівня Spintires / MudRunner / SnowRunner для Етапу 1:
- * - Поєднує 3D-деформацію вершин сітки (384x384) із високодетальною живою картою колій 768x768 (~20 см на тексель!).
- * - Кожне з 4 коліс фізично вдавлює жолоб колії пропорційно глибині занурення та буксуванню,
- *   видавлюючи бокові валики (бруствери) снігу чи розкислої глини ліворуч і праворуч від покришки!
- * - Кастомний PBR-шейдер обчислює аналітичні нормалі кожної борозни та зернистість снігу/грязюки/асфальту,
- *   тому низькі прожектори фар (y ~ 0.5 м) і червоні стопи дають драматичне косе світло й глибокі тіні в кожній ямці!
+ * Повністю перероблена система живої дороги та рельєфу (Float16 без східчастості + підповерхневе світло фар і стопів):
+ * - Масштаб світу 300x300 м (~830 м плавне кільце з 3 просторими біомами):
+ *   1) Засніжений лісовий шлях (~290 м, 1:1 атмосфера референсного фото з м'якими сніговими брустверами по боках),
+ *   2) Широка лісова улоговина з торф'яним болотом (~260 м, де по центру глибока трясовина з водою, а по краях — твердіший моховий об'їзд!),
+ *   3) Чисте швидкісне гірське асфальтове шосе (~280 м, повноцінна двосмугова траса з розміткою для розгону й дрифту!).
+ * - HalfFloatType (Float16) текстура стану 896x896 усуває 100% 8-бітних «сходинок» та чорних трикутників на снігу!
  */
 export class DeformableTerrainSystem {
   public readonly group = new THREE.Group();
-  public readonly halfExtent = 78; // 156 x 156 м високодетальний лісовий полігон
-  public readonly worldSpan = 156;
+  public readonly halfExtent = 150;
+  public readonly worldSpan = 300;
 
-  public readonly texRes = 768;    // ~20.3 см на тексель живої карти колії!
-  public readonly meshSegs = 320;  // ~48 см крок реальної 3D-сітки вершин
+  public readonly texRes = 896;   // ~33.5 см фізичний крок у Float16 без жодної квантизації!
+  public readonly meshSegs = 352; // плавна 3D-сітка рельєфу
 
   public readonly loopCurve: THREE.CatmullRomCurve3;
   public readonly loopSamples: ForestLoopPoint[] = [];
 
-  // Фізичні буфери терейну (768 x 768)
   private baseHeightGrid: Float32Array;
-  private rutOffsetGrid: Float32Array; // м (-0.38 .. +0.22)
-  private rutWearGrid: Float32Array;   // 0..1
-  private softnessGrid: Float32Array;  // 0..1
-  private snowGrid: Float32Array;      // 0..1
-  private mudGrid: Float32Array;       // 0..1
-  private waterGrid: Float32Array;     // 0..1
+  private rutOffsetGrid: Float32Array;
+  private rutWearGrid: Float32Array;
+  private softnessGrid: Float32Array;
+  private snowGrid: Float32Array;
+  private mudGrid: Float32Array;
+  private waterGrid: Float32Array;
 
-  // GPU DataTexture (RGBA8: R = rutOffset закодований, G = rutWear, B = snowWeight, A = mudWeight)
-  private stateData: Uint8Array<ArrayBuffer>;
+  // Float16 RGBA текстура деформації (R = rutOffset у метрах, G = rutWear, B = snowW, A = mudW)
+  private stateHalfData: Uint16Array<ArrayBuffer>;
   private stateTex: THREE.DataTexture;
+
+  // Float16 аналітична карта координат дороги 896x896 (R = signedAcross у м, G = halfWidth у м, B = cos фази розмітки, A = лісове AO)
+  private detailData: Uint16Array<ArrayBuffer>;
+  private detailTex: THREE.DataTexture;
+
+  // Живі uniform-параметри променів фар та рубінового світла стопів прямо в шейдері снігу/болота/асфальту!
+  public readonly shaderUniforms = {
+    uCarPos: { value: new THREE.Vector3(8, 0, 62) },
+    uCarFwd: { value: new THREE.Vector2(-0.24, -0.97) },
+    uCarRight: { value: new THREE.Vector2(0.97, -0.24) },
+    uHeadlightPower: { value: 1.0 },
+    uBrakePower: { value: 0.55 },
+    uSteerAngle: { value: 0.0 },
+  };
 
   private terrainGeo: THREE.PlaneGeometry;
   private terrainMesh: THREE.Mesh;
@@ -70,22 +83,22 @@ export class DeformableTerrainSystem {
   private texDirty = false;
 
   constructor() {
-    // Плавний звивистий лісовий маршрут довжиною ~340 м із 3 безшовними зонами:
-    // 1) Східна гілка (СТАРТ, u = 0.00..0.36): Нічний засніжений лісовий шлях (1:1 фото референсу!)
-    // 2) Північно-західна улоговина (u = 0.36..0.68): Розтала лісова багнюка та глибоке торф'яне болото!
-    // 3) Південно-західне шосе (u = 0.68..1.00): Чиста гірська асфальтова дорога для швидкісного розгону й дрифту!
+    // Плавний просторий маршрут ~830 м із м'якими дугами (мінімальний радіус >= 36 м — приємний огляд на 75 м вперед!):
+    // - Східний коридор (СТАРТ, u = 0.00..0.36): Нічний засніжений лісовий шлях (1:1 вигин із фото референсу!)
+    // - Північно-західна улоговина (u = 0.36..0.67): Розтала торф'яна багнюка з вибором траєкторії
+    // - Південно-західний серпантин (u = 0.67..1.00): Чисте гірське асфальтове шосе!
     const controlPts: [number, number][] = [
-      [8, 48],     // Початок засніженої лісової просіки
-      [4, 28],     // Точка старту гравця — дивиться на північ уздовж звивистої лісової колії!
-      [-2, 8],     // Плавний лівий вигин як на фото!
-      [3, -14],    // Правий вигин засніженої дороги між густими ялинами
-      [-4, -36],   // Вихід зі снігу до низини
-      [-22, -52],  // Вхід у розкислу лісову багнюку (Болото)
-      [-44, -42],  // Глибока трясовина з водою в коліях
-      [-54, -18],  // Виїзд із болотного яру через в'язку глину
-      [-48, 12],   // Перехід на тверде гірське шосе
-      [-36, 38],   // Швидкісна асфальтова дуга
-      [-14, 54],   // Повернення на засніжений лісовий кордон
+      [22, 108],
+      [14, 72],    // Точка старту поблизу (14, 72) — попереду 75+ м плавної засніженої S-дуги як на фото!
+      [3, 30],
+      [10, -16],
+      [-4, -64],
+      [-42, -104], // Плавний спуск у лісову болотну улоговину
+      [-92, -92],
+      [-114, -42],
+      [-104, 22],  // Виїзд на чисте швидкісне гірське асфальтове шосе
+      [-78, 84],
+      [-26, 116],
     ];
 
     this.loopCurve = new THREE.CatmullRomCurve3(
@@ -95,7 +108,7 @@ export class DeformableTerrainSystem {
       0.45
     );
 
-    const sampleCount = 900;
+    const sampleCount = 1400;
     for (let i = 0; i < sampleCount; i++) {
       const u = i / sampleCount;
       const p = this.loopCurve.getPointAt(u);
@@ -108,8 +121,11 @@ export class DeformableTerrainSystem {
           : weights.mud >= weights.asphalt
             ? 'mud'
             : 'asphalt';
+
+      // У снігу розчищений лісовий коридор затишний (~4.75 м між об'ємними сніговими буртами — 1:1 пропорція з аерофото!),
+      // щоб фари повністю заливали снігове полотно й яскраво висвітлювали рвані кромки снігових заметів обабіч!
       const halfWidth =
-        weights.asphalt * 4.8 + weights.snow * 3.5 + weights.mud * 4.2;
+        weights.snow * 2.38 + weights.mud * 5.45 + weights.asphalt * 5.25;
 
       this.loopSamples.push({
         x: p.x,
@@ -133,22 +149,38 @@ export class DeformableTerrainSystem {
     this.snowGrid = new Float32Array(totalCells);
     this.mudGrid = new Float32Array(totalCells);
     this.waterGrid = new Float32Array(totalCells);
-    this.stateData = new Uint8Array(totalCells * 4);
+    this.stateHalfData = new Uint16Array(totalCells * 4);
 
-    this.bakeInitialTerrain();
+    const detailRes = this.texRes;
+    this.detailData = new Uint16Array(detailRes * detailRes * 4);
+
+    this.bakeInitialTerrain(detailRes);
 
     this.stateTex = new THREE.DataTexture(
-      this.stateData,
+      this.stateHalfData,
       this.texRes,
       this.texRes,
       THREE.RGBAFormat,
-      THREE.UnsignedByteType
+      THREE.HalfFloatType
     );
     this.stateTex.wrapS = THREE.ClampToEdgeWrapping;
     this.stateTex.wrapT = THREE.ClampToEdgeWrapping;
     this.stateTex.magFilter = THREE.LinearFilter;
     this.stateTex.minFilter = THREE.LinearFilter;
     this.stateTex.needsUpdate = true;
+
+    this.detailTex = new THREE.DataTexture(
+      this.detailData,
+      detailRes,
+      detailRes,
+      THREE.RGBAFormat,
+      THREE.HalfFloatType
+    );
+    this.detailTex.wrapS = THREE.ClampToEdgeWrapping;
+    this.detailTex.wrapT = THREE.ClampToEdgeWrapping;
+    this.detailTex.magFilter = THREE.LinearFilter;
+    this.detailTex.minFilter = THREE.LinearFilter;
+    this.detailTex.needsUpdate = true;
 
     this.terrainGeo = new THREE.PlaneGeometry(
       this.worldSpan,
@@ -161,16 +193,12 @@ export class DeformableTerrainSystem {
 
     const mat = this.createDeformableMaterial();
     this.terrainMesh = new THREE.Mesh(this.terrainGeo, mat);
-    this.terrainMesh.receiveShadow = true;
+    // Вимикаємо грубу дискретну карту тіней на мікрорельєфі снігу — затінення від лісу гладке й аналітичне в detailTex.r (НУЛЬ чорних зубців!)
+    this.terrainMesh.receiveShadow = false;
     this.group.add(this.terrainMesh);
   }
 
-  private bakeInitialTerrain(): void {
-    const rng = new SeededRNG(90210);
-    const res = this.texRes;
-
-    // Пришвидшений просторовий пошук найближчої точки траси через грубу сітку 64x64
-    const bucketRes = 64;
+  private buildSpatialBuckets(bucketRes: number): number[][] {
     const buckets: number[][] = Array.from({ length: bucketRes * bucketRes }, () => []);
     for (let si = 0; si < this.loopSamples.length; si++) {
       const s = this.loopSamples[si];
@@ -186,170 +214,200 @@ export class DeformableTerrainSystem {
         }
       }
     }
+    return buckets;
+  }
+
+  private findClosestLoopSample(
+    wx: number,
+    wz: number,
+    buckets: number[][],
+    bucketRes: number
+  ): { sp: ForestLoopPoint; dist: number; signedAcross: number } {
+    const bx = Math.max(0, Math.min(bucketRes - 1, Math.floor(((wx + this.halfExtent) / this.worldSpan) * bucketRes)));
+    const bz = Math.max(0, Math.min(bucketRes - 1, Math.floor(((wz + this.halfExtent) / this.worldSpan) * bucketRes)));
+    const candidates = buckets[bz * bucketRes + bx];
+
+    let bestDistSq = 1e9;
+    let bestSi = 0;
+    if (candidates.length > 0) {
+      for (let k = 0; k < candidates.length; k++) {
+        const si = candidates[k];
+        const sp = this.loopSamples[si];
+        const dSq = (wx - sp.x) * (wx - sp.x) + (wz - sp.z) * (wz - sp.z);
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestSi = si;
+        }
+      }
+    } else {
+      for (let si = 0; si < this.loopSamples.length; si += 5) {
+        const sp = this.loopSamples[si];
+        const dSq = (wx - sp.x) * (wx - sp.x) + (wz - sp.z) * (wz - sp.z);
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestSi = si;
+        }
+      }
+    }
+
+    const sp = this.loopSamples[bestSi];
+    const rx = -sp.tz;
+    const rz = sp.tx;
+    const signedAcross = (wx - sp.x) * rx + (wz - sp.z) * rz;
+    return { sp, dist: Math.sqrt(bestDistSq), signedAcross };
+  }
+
+  private bakeInitialTerrain(_detailRes: number): void {
+    const rng = new SeededRNG(90210);
+    void rng;
+    const res = this.texRes;
+    const bucketRes = 64;
+    const buckets = this.buildSpatialBuckets(bucketRes);
 
     for (let gz = 0; gz < res; gz++) {
       const wz = ((gz + 0.5) / res - 0.5) * this.worldSpan;
-      const bz = Math.max(0, Math.min(bucketRes - 1, Math.floor(((wz + this.halfExtent) / this.worldSpan) * bucketRes)));
-
       for (let gx = 0; gx < res; gx++) {
         const wx = ((gx + 0.5) / res - 0.5) * this.worldSpan;
-        const bx = Math.max(0, Math.min(bucketRes - 1, Math.floor(((wx + this.halfExtent) / this.worldSpan) * bucketRes)));
         const idx = gz * res + gx;
 
-        const candidates = buckets[bz * bucketRes + bx];
-        let bestDistSq = 1e9;
-        let bestSi = 0;
-
-        if (candidates.length > 0) {
-          for (let k = 0; k < candidates.length; k++) {
-            const si = candidates[k];
-            const sp = this.loopSamples[si];
-            const dSq = (wx - sp.x) * (wx - sp.x) + (wz - sp.z) * (wz - sp.z);
-            if (dSq < bestDistSq) {
-              bestDistSq = dSq;
-              bestSi = si;
-            }
-          }
-        } else {
-          for (let si = 0; si < this.loopSamples.length; si += 4) {
-            const sp = this.loopSamples[si];
-            const dSq = (wx - sp.x) * (wx - sp.x) + (wz - sp.z) * (wz - sp.z);
-            if (dSq < bestDistSq) {
-              bestDistSq = dSq;
-              bestSi = si;
-            }
-          }
-        }
-
-        const sp = this.loopSamples[bestSi];
-        const dist = Math.sqrt(bestDistSq);
-        // Поперечна координата від осі дороги (зі знаком!)
-        const rx = -sp.tz;
-        const rz = sp.tx;
-        const signedAcross = (wx - sp.x) * rx + (wz - sp.z) * rz;
+        const { sp, dist, signedAcross } = this.findClosestLoopSample(wx, wz, buckets, bucketRes);
         const absAcross = Math.abs(signedAcross);
 
-        const nLow = fbm2(wx * 0.045, wz * 0.045);
-        const nMid = fbm2(wx * 0.19 + 13.7, wz * 0.19 - 8.2);
-        const nHigh = fbm2(wx * 0.85 - 4.1, wz * 0.85 + 9.4);
+        const nLow = fbm2(wx * 0.032, wz * 0.032);
+        const nMid = fbm2(wx * 0.14 + 13.7, wz * 0.14 - 8.2);
+        const nClump = fbm2(wx * 0.42 - 4.1, wz * 0.42 + 9.4);
 
         let snowW = sp.snowWeight;
         let mudW = sp.mudWeight;
         let asphW = sp.asphaltWeight;
 
-        // За межами полотна асфальтової дороги узбіччя переходить у засніжений мох і лісовий ґрунт!
-        const roadEdgeFactor = smoothstep(sp.halfWidth - 0.35, sp.halfWidth + 1.45, dist);
+        const roadEdgeFactor = smoothstep(sp.halfWidth - 0.25, sp.halfWidth + 1.85, dist);
         if (asphW > 0.01 && roadEdgeFactor > 0.01) {
-          const vergeSnow = roadEdgeFactor * 0.82;
-          const vergeMud = roadEdgeFactor * 0.18;
           asphW *= 1.0 - roadEdgeFactor;
-          snowW += vergeSnow;
-          mudW += vergeMud;
+          snowW += roadEdgeFactor * 0.78;
+          mudW += roadEdgeFactor * 0.22;
           const sum = snowW + mudW + asphW || 1;
           snowW /= sum;
           mudW /= sum;
           asphW /= sum;
         }
 
-        // Базовий рельєф місцевості: легкі лісові пагорби + пониження в болотній улоговині + насип шосе
-        let baseH = nLow * 0.65 * roadEdgeFactor;
-        baseH -= mudW * 0.28 * (1.0 - roadEdgeFactor * 0.5);
-        baseH += asphW * 0.10 * (1.0 - roadEdgeFactor);
+        // Базовий макрорельєф: м'які хвилі лісу + улоговина болота + рівний насип шосе
+        let baseH = (nLow - 0.5) * 0.85 * roadEdgeFactor;
+        baseH -= mudW * 0.26 * (1.0 - roadEdgeFactor * 0.4);
+        baseH += asphW * 0.12 * (1.0 - roadEdgeFactor);
 
-        // Поперечні замети вздовж країв лісової дороги (як пухкі снігові валики на фото референсу!)
-        const shoulderBand = Math.exp(-Math.pow((absAcross - (sp.halfWidth + 0.35)) / 1.15, 2.0));
-        baseH += snowW * shoulderBand * (0.22 + 0.10 * nMid);
-        baseH += mudW * shoulderBand * (0.16 + 0.08 * nMid);
+        // ФІРМОВІ НАГОРНУТІ ПЛУГОМ СНІГОВІ БУРТИ ОБАБІЧ ЛІСОВОЇ ДОРОГИ (як рвані золотисто-білі бровки снігу на референсному фото!)
+        const clumpJitter = (nClump - 0.5) * 0.42;
+        const snowBankBell = Math.exp(-Math.pow((absAcross - (sp.halfWidth + 0.36 + clumpJitter * 0.45)) / 0.88, 2.0));
+        baseH += snowW * snowBankBell * (0.36 + 0.22 * nClump);
+        baseH += mudW * Math.exp(-Math.pow((absAcross - (sp.halfWidth + 0.55)) / 1.35, 2.0)) * 0.22;
 
         let rutOff = 0;
         let rutWear = 0;
-        let softness = 0.02;
+        let softness = 0.015;
         let water = 0;
 
-        // 1. ЗОНА СНІГУ (1:1 фото референсу: жива лісова колія з уже накатаними попередніми слідами та нерівним снігом!)
+        // 1. ЗОНА СНІГУ: жива розчищена лісова колія з попередніми слідами шин та пухкими буртами по боках
         if (snowW > 0.05) {
-          const onRoad = 1.0 - roadEdgeFactor;
-          softness += snowW * (onRoad * 0.44 + roadEdgeFactor * 0.78);
+          const inSnowDrift = smoothstep(sp.halfWidth - 0.25, sp.halfWidth + 1.25, dist);
+          softness += snowW * (0.35 * (1.0 - inSnowDrift) + 0.76 * inSnowDrift);
 
-          // Природні попередні сліди лісовоза / авто по снігу, щоб дорога з першої секунди виглядала живою як на фото!
-          const trackWiggle = Math.sin(sp.u * Math.PI * 28.0) * 0.18;
-          const dLeftTrack = Math.abs(signedAcross - (-0.88 + trackWiggle));
-          const dRightTrack = Math.abs(signedAcross - (0.88 + trackWiggle));
-          const dTrack = Math.min(dLeftTrack, dRightTrack);
+          const trackWiggle = Math.sin(sp.u * Math.PI * 22.0) * 0.12;
+          const dL = Math.abs(signedAcross - (-0.82 + trackWiggle));
+          const dR = Math.abs(signedAcross - (0.82 + trackWiggle));
+          const dTrack = Math.min(dL, dR);
 
-          if (dist < sp.halfWidth + 1.2) {
-            // Заглиблення старої колії та пухкі гребені снігу обабіч неї!
+          if (dist < sp.halfWidth + 0.6) {
             const groove = Math.exp(-Math.pow(dTrack / 0.36, 2.0));
-            const ridge = Math.exp(-Math.pow((dTrack - 0.46) / 0.24, 2.0));
-            rutOff += snowW * (-0.075 * groove + 0.042 * ridge + (nHigh - 0.5) * 0.032);
-            rutWear += snowW * groove * (0.34 + 0.18 * nMid);
-          } else {
-            rutOff += snowW * (nMid - 0.45) * 0.08;
+            const softBerm = Math.exp(-Math.pow((dTrack - 0.48) / 0.28, 2.0));
+            rutOff += snowW * (-0.036 * groove + 0.018 * softBerm + (nMid - 0.5) * 0.020);
+            rutWear += snowW * groove * 0.34;
           }
         }
 
-        // 2. ЗОНА РОЗТАЛОЇ ЛІСОВОЇ БАГНЮКИ ТА БОЛОТА (глибокі розбиті колії з водою на дні!)
+        // 2. ЗОНА БОЛОТА З ВИБОРОМ ТРАЄКТОРІЇ (MudRunner line-choice!):
+        // По центру (|across| < 2.3 м) — глибока рідка трясовина з водою; ближче до країв (2.6..5.2 м) — твердіший моховий торф!
         if (mudW > 0.05) {
-          const onRoad = 1.0 - roadEdgeFactor;
-          // Неоднорідна трясовина: подекуди глибокі ями з рідким торфом!
-          const bogPocket = Math.max(0, nMid * 1.35 - 0.32);
-          softness += mudW * (onRoad * (0.68 + bogPocket * 0.28) + roadEdgeFactor * 0.88);
+          const centerBogMask = 1.0 - smoothstep(1.8, 3.6, absAcross);
+          const bogPocket = Math.max(0, nMid * 1.3 - 0.28);
+          const localMudSoft = 0.44 + centerBogMask * (0.34 + bogPocket * 0.20);
+          softness += mudW * (localMudSoft * (1.0 - roadEdgeFactor) + 0.82 * roadEdgeFactor);
 
-          const mudWiggle = Math.cos(sp.u * Math.PI * 34.0) * 0.28;
-          const dL = Math.abs(signedAcross - (-0.95 + mudWiggle));
-          const dR = Math.abs(signedAcross - (0.95 + mudWiggle));
+          const mudWiggle = Math.cos(sp.u * Math.PI * 24.0) * 0.32;
+          const dL = Math.abs(signedAcross - (-0.98 + mudWiggle));
+          const dR = Math.abs(signedAcross - (0.98 + mudWiggle));
           const dT = Math.min(dL, dR);
 
-          if (dist < sp.halfWidth + 1.5) {
-            const groove = Math.exp(-Math.pow(dT / 0.44, 2.0));
-            const berm = Math.exp(-Math.pow((dT - 0.56) / 0.28, 2.0));
-            const pit = Math.max(0, Math.sin(sp.u * Math.PI * 46.0)) * 0.06 * groove;
-            rutOff += mudW * (-0.115 * groove - pit + 0.065 * berm + (nHigh - 0.5) * 0.045);
-            rutWear += mudW * (groove * 0.62 + 0.15 * nMid);
-            water += mudW * Math.min(1, groove * 0.78 + bogPocket * 0.55);
+          if (dist < sp.halfWidth + 0.6) {
+            const groove = Math.exp(-Math.pow(dT / 0.52, 2.0)) * centerBogMask;
+            const berm = Math.exp(-Math.pow((dT - 0.68) / 0.36, 2.0)) * centerBogMask;
+            rutOff += mudW * (-0.085 * groove + 0.042 * berm + (nMid - 0.5) * 0.032);
+            rutWear += mudW * (groove * 0.58 + 0.14 * nClump);
+            water += mudW * Math.min(1, groove * 0.72 + bogPocket * centerBogMask * 0.48);
           }
         }
 
-        // 3. ЗОНА ХОРОШОЇ АСФАЛЬТОВОЇ ДОРОГИ (рівний профіль з легким поперечним ухилом для стоку води)
+        // 3. ЗОНА ХОРОШОЇ АСФАЛЬТОВОЇ ДОРОГИ (рівний профіль шосе)
         if (asphW > 0.05 && dist < sp.halfWidth) {
-          const crown = (1.0 - Math.pow(absAcross / sp.halfWidth, 2.0)) * 0.035;
+          const crown = (1.0 - Math.pow(absAcross / sp.halfWidth, 2.0)) * 0.04;
           baseH += asphW * crown;
-          softness *= 1.0 - asphW * 0.96;
+          softness *= 1.0 - asphW * 0.97;
         }
 
-        void rng;
         this.baseHeightGrid[idx] = baseH;
-        this.rutOffsetGrid[idx] = Math.max(-0.36, Math.min(0.24, rutOff));
+        this.rutOffsetGrid[idx] = Math.max(-0.34, Math.min(0.24, rutOff));
         this.rutWearGrid[idx] = Math.max(0, Math.min(1, rutWear));
-        this.softnessGrid[idx] = Math.max(0.01, Math.min(0.98, softness));
+        this.softnessGrid[idx] = Math.max(0.01, Math.min(0.96, softness));
         this.snowGrid[idx] = snowW;
         this.mudGrid[idx] = mudW;
         this.waterGrid[idx] = Math.max(0, Math.min(1, water));
 
         this.writeTexelState(idx);
+
+        // Записуємо точні Float16 дорожні координати (НУЛЬ розмитих пікселів на розмітці шосе та гострі снігові бурти!):
+        // R = signedAcross (відстань від осі дороги зі знаком, м)
+        // G = halfWidth (локальна півширина полотна, м)
+        // B = cos(u * 2π * 108) (безшовна хвиля штрихової розмітки по кільцю)
+        // A = м'яке затінення крон лісу за межами просіки
+        const canopyOpen = 1.0 - smoothstep(sp.halfWidth + 0.3, sp.halfWidth + 4.6, dist) * 0.44;
+        const dashCos = Math.cos(sp.u * Math.PI * 2.0 * 108.0);
+        const p4 = idx * 4;
+        this.detailData[p4] = THREE.DataUtils.toHalfFloat(Math.max(-45, Math.min(45, signedAcross)));
+        this.detailData[p4 + 1] = THREE.DataUtils.toHalfFloat(sp.halfWidth);
+        this.detailData[p4 + 2] = THREE.DataUtils.toHalfFloat(dashCos);
+        this.detailData[p4 + 3] = THREE.DataUtils.toHalfFloat(canopyOpen);
       }
     }
   }
 
   private writeTexelState(idx: number): void {
     const o4 = idx * 4;
-    // Кодуємо rutOffset [-0.36 .. +0.24] у [0..255] так, що 0.0 м = 153
-    const normOff = (this.rutOffsetGrid[idx] + 0.36) / 0.60;
-    this.stateData[o4] = Math.max(0, Math.min(255, Math.round(normOff * 255)));
-    this.stateData[o4 + 1] = Math.max(0, Math.min(255, Math.round(this.rutWearGrid[idx] * 255)));
-    this.stateData[o4 + 2] = Math.max(0, Math.min(255, Math.round(this.snowGrid[idx] * 255)));
-    this.stateData[o4 + 3] = Math.max(0, Math.min(255, Math.round(this.mudGrid[idx] * 255)));
+    this.stateHalfData[o4] = THREE.DataUtils.toHalfFloat(this.rutOffsetGrid[idx]);
+    this.stateHalfData[o4 + 1] = THREE.DataUtils.toHalfFloat(this.rutWearGrid[idx]);
+    this.stateHalfData[o4 + 2] = THREE.DataUtils.toHalfFloat(this.snowGrid[idx]);
+    this.stateHalfData[o4 + 3] = THREE.DataUtils.toHalfFloat(this.mudGrid[idx]);
   }
 
-  public resetRuts(): void {
-    this.bakeInitialTerrain();
-    this.stateTex.needsUpdate = true;
-    this.syncMeshVerticesFull();
+  public updateCarLightUniforms(
+    x: number,
+    y: number,
+    z: number,
+    yaw: number,
+    steerAngle: number,
+    headlightMult: number,
+    isBraking: boolean
+  ): void {
+    const sinY = Math.sin(yaw);
+    const cosY = Math.cos(yaw);
+    this.shaderUniforms.uCarPos.value.set(x, y, z);
+    this.shaderUniforms.uCarFwd.value.set(-sinY, -cosY);
+    this.shaderUniforms.uCarRight.value.set(cosY, -sinY);
+    this.shaderUniforms.uHeadlightPower.value = headlightMult;
+    this.shaderUniforms.uBrakePower.value = isBraking ? 1.15 : 0.62;
+    this.shaderUniforms.uSteerAngle.value = steerAngle;
   }
 
-  /**
-   * Миттєве O(1) білінійне читання висоти та властивостей ґрунту під конкретним колесом!
-   */
   public sampleAt(wx: number, wz: number): DeformableSample {
     const fx = ((wx + this.halfExtent) / this.worldSpan) * this.texRes - 0.5;
     const fz = ((wz + this.halfExtent) / this.worldSpan) * this.texRes - 0.5;
@@ -402,12 +460,6 @@ export class DeformableTerrainSystem {
     };
   }
 
-  /**
-   * Реальне продавлювання колії колесом (як у Spintires / MudRunner):
-   * - Центр протектора втискає ґрунт/сніг вниз до -targetSink,
-   * - Витіснений об'єм снігу чи грязюки видавлюється по боках колеса (+bermHeight),
-   * - А якщо колесо виїхало з болота/снігу на чистий асфальт із налиплим протектором — залишає вологий слід на асфальті!
-   */
   public stampWheelRut(
     wx: number,
     wz: number,
@@ -419,16 +471,15 @@ export class DeformableTerrainSystem {
     dt: number
   ): void {
     const res = this.texRes;
-    const cellSize = this.worldSpan / res; // ~0.203 м
-    const stampRadius = tireHalfWidth * 2.55; // охоплює протектор + обидва бокові бруствери!
+    const cellSize = this.worldSpan / res;
+    const stampRadius = tireHalfWidth * 2.6;
     const radCells = Math.ceil(stampRadius / cellSize) + 1;
 
     const cx = Math.floor(((wx + this.halfExtent) / this.worldSpan) * res);
     const cz = Math.floor(((wz + this.halfExtent) / this.worldSpan) * res);
-
     if (cx < 2 || cx >= res - 2 || cz < 2 || cz >= res - 2) return;
 
-    const carveRate = Math.min(1, dt * (6.5 + slipRatio * 9.5));
+    const carveRate = Math.min(1, dt * (6.2 + slipRatio * 7.5));
     let anyModified = false;
 
     for (let dz = -radCells; dz <= radCells; dz++) {
@@ -447,12 +498,11 @@ export class DeformableTerrainSystem {
         const idx = gz * res + gx;
         const soft = this.softnessGrid[idx];
 
-        // Якщо це твердий асфальт — не деформуємо висоту, але переносимо сліди грязюки/мокрого снігу з коліс!
         if (soft < 0.08) {
           const carry = Math.max(carriedMud * 0.85, carriedSnow * 0.55);
-          if (carry > 0.06 && dist <= tireHalfWidth * 1.15) {
-            const nextWear = Math.min(0.85, this.rutWearGrid[idx] + carry * dt * 4.5);
-            if (nextWear > this.rutWearGrid[idx] + 0.004) {
+          if (carry > 0.06 && dist <= tireHalfWidth * 1.25) {
+            const nextWear = Math.min(0.88, this.rutWearGrid[idx] + carry * dt * 4.2);
+            if (nextWear > this.rutWearGrid[idx] + 0.003) {
               this.rutWearGrid[idx] = nextWear;
               this.writeTexelState(idx);
               this.texDirty = true;
@@ -463,33 +513,31 @@ export class DeformableTerrainSystem {
 
         if (targetSink <= 0.004) continue;
 
-        if (dist <= tireHalfWidth * 1.18) {
-          // Усередині плями контакту шини — вдавлюємо глибоку колію!
-          const profile = Math.cos((dist / (tireHalfWidth * 1.18)) * Math.PI * 0.5);
-          const desiredOffset = -Math.min(0.35, targetSink * (0.85 + slipRatio * 0.30)) * profile;
+        if (dist <= tireHalfWidth * 1.30) {
+          const profile = Math.cos((dist / (tireHalfWidth * 1.30)) * Math.PI * 0.5);
+          const desiredOffset = -Math.min(0.30, targetSink * (0.85 + slipRatio * 0.24)) * profile;
           if (desiredOffset < this.rutOffsetGrid[idx]) {
             this.rutOffsetGrid[idx] += (desiredOffset - this.rutOffsetGrid[idx]) * carveRate;
             anyModified = true;
           }
-          const wearTarget = Math.min(1.0, (0.48 + slipRatio * 0.52) * profile * (0.65 + soft * 0.5));
+          const wearTarget = Math.min(1.0, (0.50 + slipRatio * 0.45) * profile * (0.65 + soft * 0.45));
           if (wearTarget > this.rutWearGrid[idx]) {
-            this.rutWearGrid[idx] += (wearTarget - this.rutWearGrid[idx]) * Math.min(1, carveRate * 1.25);
+            this.rutWearGrid[idx] += (wearTarget - this.rutWearGrid[idx]) * Math.min(1, carveRate * 1.2);
             anyModified = true;
           }
-          if (this.mudGrid[idx] > 0.35 && this.rutOffsetGrid[idx] < -0.09) {
-            this.waterGrid[idx] = Math.min(1.0, this.waterGrid[idx] + dt * 1.8 * profile);
+          if (this.mudGrid[idx] > 0.35 && this.rutOffsetGrid[idx] < -0.08) {
+            this.waterGrid[idx] = Math.min(1.0, this.waterGrid[idx] + dt * 1.5 * profile);
           }
         } else {
-          // По боках колеса — видавлений валик (бруствер) снігу чи багнюки!
-          const bermCenter = tireHalfWidth * 1.68;
-          const bermHalfSpan = tireHalfWidth * 0.78;
+          const bermCenter = tireHalfWidth * 1.85;
+          const bermHalfSpan = tireHalfWidth * 0.85;
           const bDist = Math.abs(dist - bermCenter) / bermHalfSpan;
-          if (bDist < 1.0 && this.rutOffsetGrid[idx] > -0.03) {
+          if (bDist < 1.0 && this.rutOffsetGrid[idx] > -0.025) {
             const bermBell = 0.5 * (1.0 + Math.cos(bDist * Math.PI));
-            const maxBerm = Math.min(0.18, targetSink * 0.46 * soft);
+            const maxBerm = Math.min(0.14, targetSink * 0.42 * soft);
             const desiredBerm = maxBerm * bermBell;
             if (desiredBerm > this.rutOffsetGrid[idx]) {
-              this.rutOffsetGrid[idx] += (desiredBerm - this.rutOffsetGrid[idx]) * carveRate * 0.65;
+              this.rutOffsetGrid[idx] += (desiredBerm - this.rutOffsetGrid[idx]) * carveRate * 0.58;
               anyModified = true;
             }
           }
@@ -511,9 +559,6 @@ export class DeformableTerrainSystem {
     }
   }
 
-  /**
-   * Викликається раз на кадр: оновлює GPU-текстуру колій та зміщені 3D-вершини тільки під машиною!
-   */
   public commitFrameUpdates(): void {
     if (this.texDirty) {
       this.stateTex.needsUpdate = true;
@@ -574,20 +619,30 @@ export class DeformableTerrainSystem {
   private createDeformableMaterial(): THREE.MeshStandardMaterial {
     const mat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.85,
-      metalness: 0.04,
+      roughness: 0.88,
+      metalness: 0.02,
+      envMapIntensity: 0.22,
     });
 
-    const tex = this.stateTex;
+    const stateTex = this.stateTex;
+    const detailTex = this.detailTex;
     const worldSpan = this.worldSpan;
     const halfExt = this.halfExtent;
     const texelStep = 1.0 / this.texRes;
+    const u = this.shaderUniforms;
 
     mat.onBeforeCompile = (shader) => {
-      shader.uniforms.uTerrainState = { value: tex };
+      shader.uniforms.uTerrainState = { value: stateTex };
+      shader.uniforms.uRoadDetail = { value: detailTex };
       shader.uniforms.uWorldSpan = { value: worldSpan };
       shader.uniforms.uHalfExtent = { value: halfExt };
       shader.uniforms.uTexelStep = { value: texelStep };
+      shader.uniforms.uCarPos = u.uCarPos;
+      shader.uniforms.uCarFwd = u.uCarFwd;
+      shader.uniforms.uCarRight = u.uCarRight;
+      shader.uniforms.uHeadlightPower = u.uHeadlightPower;
+      shader.uniforms.uBrakePower = u.uBrakePower;
+      shader.uniforms.uSteerAngle = u.uSteerAngle;
 
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -613,9 +668,16 @@ export class DeformableTerrainSystem {
           '#include <common>',
           `#include <common>
           uniform sampler2D uTerrainState;
+          uniform sampler2D uRoadDetail;
           uniform float uWorldSpan;
           uniform float uHalfExtent;
           uniform float uTexelStep;
+          uniform vec3 uCarPos;
+          uniform vec2 uCarFwd;
+          uniform vec2 uCarRight;
+          uniform float uHeadlightPower;
+          uniform float uBrakePower;
+          uniform float uSteerAngle;
           varying vec3 vWorldPos;
 
           float hfHash(vec2 p) {
@@ -625,16 +687,20 @@ export class DeformableTerrainSystem {
           float hfNoise(vec2 p) {
             vec2 i = floor(p);
             vec2 f = fract(p);
-            vec2 u = f * f * (3.0 - 2.0 * f);
+            vec2 u2 = f * f * (3.0 - 2.0 * f);
             return mix(
-              mix(hfHash(i + vec2(0.0, 0.0)), hfHash(i + vec2(1.0, 0.0)), u.x),
-              mix(hfHash(i + vec2(0.0, 1.0)), hfHash(i + vec2(1.0, 1.0)), u.x),
-              u.y
+              mix(hfHash(i + vec2(0.0, 0.0)), hfHash(i + vec2(1.0, 0.0)), u2.x),
+              mix(hfHash(i + vec2(0.0, 1.0)), hfHash(i + vec2(1.0, 1.0)), u2.x),
+              u2.y
             );
           }
 
-          float hfDecodeRut(vec2 uv) {
-            return texture2D(uTerrainState, uv).r * 0.60 - 0.36;
+          float hfFbm(vec2 p) {
+            float v = 0.0;
+            v += hfNoise(p) * 0.55;
+            v += hfNoise(p * 2.31 + vec2(7.3, -4.1)) * 0.30;
+            v += hfNoise(p * 5.17 - vec2(3.7, 9.2)) * 0.15;
+            return v;
           }
           `
         )
@@ -646,79 +712,159 @@ export class DeformableTerrainSystem {
             (vWorldPos.z + uHalfExtent) / uWorldSpan
           );
           vec4 st = texture2D(uTerrainState, tUv);
-          float rutOff = st.r * 0.60 - 0.36;
-          float rutWear = st.g;
-          float snowW = st.b;
-          float mudW = st.a;
+          vec4 det = texture2D(uRoadDetail, tUv);
+
+          float rutOff = st.r;
+          float rutWear = clamp(st.g, 0.0, 1.0);
+          float snowW = clamp(st.b, 0.0, 1.0);
+          float mudW = clamp(st.a, 0.0, 1.0);
           float asphW = clamp(1.0 - snowW - mudW, 0.0, 1.0);
 
-          // Зерниста мікротекстура для снігу, грудок багнюки та асфальтового щебеню!
-          float gFine = hfNoise(vWorldPos.xz * 14.0);
-          float gMed = hfNoise(vWorldPos.xz * 3.8);
-          float gSparkle = pow(hfNoise(vWorldPos.xz * 32.0), 5.0);
+          float signedAcross = det.r;
+          float absAcross = abs(signedAcross);
+          float roadHalfW = max(1.8, det.g);
+          float dashCos = det.b;
+          float canopyAO = clamp(det.a, 0.45, 1.0);
 
-          // 1. ЧИСТИЙ ГІРСЬКИЙ АСФАЛЬТ (із вологим графітовим зерном і брудними слідами коліс із болота)
-          vec3 asphaltCol = vec3(0.11, 0.13, 0.17) + (gFine - 0.5) * 0.025 + (gMed - 0.5) * 0.02;
-          vec3 trackedMudCol = vec3(0.16, 0.12, 0.09);
-          asphaltCol = mix(asphaltCol, trackedMudCol, clamp(rutWear * 0.78, 0.0, 0.78));
+          float gMacro = hfFbm(vWorldPos.xz * 0.85);
+          float gMed = hfFbm(vWorldPos.xz * 2.65);
+          float gFine = hfNoise(vWorldPos.xz * 9.5);
+          float gSparkle = pow(hfNoise(vWorldPos.xz * 26.0), 5.0);
 
-          // 2. ПУХКИЙ ЛІСОВИЙ СНІГ + ПРОРІЗАНА ДО МЕРЗЛОЇ ЗЕМЛІ ТА ЛЬОДУ КОЛІЯ (1:1 фото референсу!)
-          vec3 freshSnow = vec3(0.76, 0.84, 0.95) + gFine * 0.09 + gSparkle * 0.14;
-          vec3 packedIceTrack = vec3(0.42, 0.49, 0.60) + gFine * 0.05;
-          vec3 frozenEarthBottom = vec3(0.20, 0.17, 0.15);
-          vec3 snowSurface = mix(freshSnow, packedIceTrack, smoothstep(0.08, 0.55, rutWear));
-          snowSurface = mix(snowSurface, frozenEarthBottom, smoothstep(0.58, 0.96, rutWear));
-          // На гребенях брустверів сніг яскравіший і пухкіший!
-          snowSurface += vec3(0.08, 0.09, 0.11) * clamp(rutOff * 4.5, 0.0, 0.8);
+          // Жива рвана кромка нагорнутого снігового бурта обабіч лісової просіки (як на референсному фото!)
+          float snowClumpShift = (gMed - 0.5) * 0.62 + (gFine - 0.5) * 0.24;
+          float bankInnerWall = exp(-pow((absAcross - (roadHalfW + 0.06 + snowClumpShift * 0.55)) / 0.48, 2.0));
+          float snowRoadGroove = exp(-pow((absAcross - 0.82) / 0.32, 2.0));
 
-          // 3. РОЗТАЛА ЛІСОВА БАГНЮКА / ТОРФ'ЯНЕ БОЛОТО (жирна волога глина з відблисками фар та темною водою у коліях!)
-          vec3 upperPeat = vec3(0.30, 0.22, 0.15) + (gMed - 0.5) * 0.06 + (gFine - 0.5) * 0.04;
-          vec3 churnedClay = vec3(0.21, 0.145, 0.095);
-          vec3 darkBogWater = vec3(0.11, 0.095, 0.08);
-          float mudWaterPool = smoothstep(-0.04, -0.15, rutOff) * smoothstep(0.20, 0.72, rutWear);
-          vec3 mudSurface = mix(upperPeat, churnedClay, smoothstep(0.10, 0.65, rutWear));
-          mudSurface = mix(mudSurface, darkBogWater, mudWaterPool * 0.80);
+          // 1. ЧИСТЕ ГІРСЬКЕ АСФАЛЬТОВЕ ШОСЕ (гостра аналітична розмітка без жодних круглих плям!)
+          float inAsphLane = 1.0 - smoothstep(roadHalfW - 0.15, roadHalfW + 0.15, absAcross);
+          float centerDash = (1.0 - smoothstep(0.055, 0.095, absAcross)) * smoothstep(0.18, 0.28, dashCos);
+          float edgeStripe = 1.0 - smoothstep(0.055, 0.095, abs(absAcross - (roadHalfW - 0.48)));
+          float highwayStripe = max(centerDash * 0.90, edgeStripe * 0.85) * inAsphLane * smoothstep(0.35, 0.75, asphW);
 
-          diffuseColor.rgb = asphaltCol * asphW + snowSurface * snowW + mudSurface * mudW;
+          vec3 asphaltCol = vec3(0.022, 0.028, 0.038) + (gMed - 0.5) * 0.008 + (gFine - 0.5) * 0.005;
+          vec3 paintLineCol = vec3(0.36, 0.34, 0.29);
+          asphaltCol = mix(asphaltCol, paintLineCol, highwayStripe * (1.0 - rutWear * 0.70));
+          asphaltCol = mix(asphaltCol, vec3(0.042, 0.030, 0.020), clamp(rutWear * 0.75, 0.0, 0.75));
+
+          // 2. ПІВНІЧНИЙ НІЧНИЙ СНІГ (глибокий нічний синій #1e2f43 поза світлом фар -> кремово-золотий у промені фар!)
+          vec3 untouchedSnow = vec3(0.075, 0.118, 0.172) + (gMed - 0.5) * 0.016 + gSparkle * 0.020;
+          vec3 compactedSnowTrack = vec3(0.052, 0.082, 0.122);
+          vec3 deepEarthTrack = vec3(0.035, 0.028, 0.024);
+          vec3 snowSurface = mix(untouchedSnow, compactedSnowTrack, clamp(rutWear * 0.85 + snowRoadGroove * 0.28, 0.0, 1.0));
+          snowSurface = mix(snowSurface, deepEarthTrack, smoothstep(0.74, 0.99, rutWear));
+          snowSurface += vec3(0.018, 0.026, 0.036) * bankInnerWall;
+
+          // 3. ГУСТА ВОЛОГА ЛІСОВА БАГНЮКА ТА БОЛОТО (насичений темний торф, мокра глина та калюжі води в борознах!)
+          vec3 mossyPeat = vec3(0.032, 0.024, 0.016) + (gMacro - 0.5) * 0.012;
+          vec3 wetChurnedMud = vec3(0.020, 0.013, 0.0085) + (gFine - 0.5) * 0.005;
+          vec3 bogWaterCol = vec3(0.010, 0.013, 0.018);
+          float mudCenterBog = 1.0 - smoothstep(1.8, 4.2, absAcross);
+          float mudWaterPool = clamp(smoothstep(-0.02, -0.14, rutOff) * 0.85 + mudCenterBog * smoothstep(0.52, 0.78, gMacro) * 0.55, 0.0, 1.0);
+          vec3 mudSurface = mix(mossyPeat, wetChurnedMud, clamp(rutWear * 1.1 + mudCenterBog * 0.35, 0.0, 1.0));
+          mudSurface = mix(mudSurface, bogWaterCol, mudWaterPool * 0.78);
+
+          diffuseColor.rgb = (asphaltCol * asphW + snowSurface * snowW + mudSurface * mudW) * canopyAO;
           `
         )
         .replace(
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
-          float snowRough = mix(0.86, 0.34, smoothstep(0.30, 0.85, rutWear));
-          float mudPoolFactor = smoothstep(-0.03, -0.15, rutOff) * smoothstep(0.18, 0.72, rutWear);
-          float mudRough = mix(0.54, 0.07, mudPoolFactor);
-          float asphRough = mix(0.42, 0.64, rutWear);
+          float snowRough = mix(0.88, 0.52, smoothstep(0.28, 0.88, rutWear));
+          float mudCenterWet = 1.0 - smoothstep(1.8, 4.2, absAcross);
+          float mudWetMask = clamp(smoothstep(-0.02, -0.14, rutOff) * 0.85 + mudCenterWet * smoothstep(0.48, 0.76, gMacro) * 0.65, 0.0, 1.0);
+          float mudRough = mix(0.64, 0.12 + gMed * 0.10, mudWetMask);
+          float asphRough = mix(0.46, 0.68, rutWear);
           roughnessFactor = asphRough * asphW + snowRough * snowW + mudRough * mudW;
           `
         )
         .replace(
           '#include <normal_fragment_maps>',
           `#include <normal_fragment_maps>
-          // ТОЧНІ АНАЛІТИЧНІ НОРМАЛІ БОРОЗЕН КОЛІЇ (~20 см крок) + МІКРОРЕЛЬЄФ ҐРУНТУ ПІД КОСІ ПРОМЕНІ ФАР!
-          float hL = hfDecodeRut(tUv - vec2(uTexelStep, 0.0));
-          float hR = hfDecodeRut(tUv + vec2(uTexelStep, 0.0));
-          float hD = hfDecodeRut(tUv - vec2(0.0, uTexelStep));
-          float hU = hfDecodeRut(tUv + vec2(0.0, uTexelStep));
+          float hL = texture2D(uTerrainState, tUv - vec2(uTexelStep, 0.0)).r;
+          float hR = texture2D(uTerrainState, tUv + vec2(uTexelStep, 0.0)).r;
+          float hD = texture2D(uTerrainState, tUv - vec2(0.0, uTexelStep)).r;
+          float hU = texture2D(uTerrainState, tUv + vec2(0.0, uTexelStep)).r;
 
-          float microScale = snowW * 0.022 + mudW * 0.030 + asphW * 0.005;
-          float mL = hfNoise((vWorldPos.xz - vec2(0.08, 0.0)) * 9.5) * microScale;
-          float mR = hfNoise((vWorldPos.xz + vec2(0.08, 0.0)) * 9.5) * microScale;
-          float mD = hfNoise((vWorldPos.xz - vec2(0.0, 0.08)) * 9.5) * microScale;
-          float mU = hfNoise((vWorldPos.xz + vec2(0.0, 0.08)) * 9.5) * microScale;
+          float cellSpan = uWorldSpan * uTexelStep * 2.0;
+          float dhdx = clamp(((hR - hL) / cellSpan) * 1.25, -0.62, 0.62);
+          float dhdz = clamp(((hU - hD) / cellSpan) * 1.25, -0.62, 0.62);
 
-          float cellWorldSpan = uWorldSpan * uTexelStep * 2.0;
-          float dhdx = ((hR - hL) / cellWorldSpan) * 2.15 + (mR - mL) * 2.8;
-          float dhdz = ((hU - hD) / cellWorldSpan) * 2.15 + (mU - mD) * 2.8;
+          vec3 hfWorldMacroNormal = normalize(vec3(-dhdx, 1.0, -dhdz));
+          vec3 viewRutNormal = normalize((viewMatrix * vec4(hfWorldMacroNormal, 0.0)).xyz);
+          normal = normalize(mix(normal, viewRutNormal, 0.72));
+          `
+        )
+        .replace(
+          '#include <dithering_fragment>',
+          `
+          // 1:1 РЕФЕРЕНСНЕ КІНЕМАТОГРАФІЧНЕ СВІТЛО ФАР І СТОПІВ НА СНІГУ, У КОЛІЯХ БОЛОТА ТА НА ШОСЕ!
+          vec2 relXZ = vWorldPos.xz - uCarPos.xz;
+          float alongFwd = dot(relXZ, uCarFwd);
+          float acrossRight = dot(relXZ, uCarRight);
+          float steeredAcross = acrossRight + uSteerAngle * max(0.0, alongFwd) * 0.20;
 
-          vec3 worldRutNormal = normalize(vec3(-dhdx, 1.0, -dhdz));
-          vec3 viewRutNormal = normalize((viewMatrix * vec4(worldRutNormal, 0.0)).xyz);
-          normal = normalize(mix(normal, viewRutNormal, 0.92));
+          // 1. Яскрава тепла річка галогенового світла фар у коридорі між сніговими буртами (#e8cfb6 -> #faecdc):
+          // Поблизу бампера (0..16 м) заливає всю ширину розчищеного снігу, а далі вперед (20..72 м) центр дороги
+          // плавно пригасає в нічну тінь, тоді як піднята снігова бровка продовжує світитися золотистою лінією вдалечінь (1:1 фото!)
+          if (alongFwd > -1.0 && alongFwd < 84.0) {
+            float nearSmooth = smoothstep(-0.8, 1.6, alongFwd);
+            float beamHalfW = 2.40 + max(0.0, alongFwd) * 0.22;
+            float latCone = exp(-pow(abs(steeredAcross) / beamHalfW, 2.35) * 1.28);
+            float coreDistFade = exp(-max(0.0, alongFwd) * 0.066) * smoothstep(66.0, 10.0, alongFwd);
+            float bankDistFade = exp(-max(0.0, alongFwd) * 0.025) * smoothstep(82.0, 18.0, alongFwd);
+
+            // Фізичне відсікання променя фар за високим рваним гребенем снігового бурта (як на фото референсу!):
+            float noisyCrest = roadHalfW + 0.20 + snowClumpShift * 0.72;
+            float snowCorridorOcc = 1.0 - snowW * smoothstep(noisyCrest - 0.18, noisyCrest + 0.42, absAcross) * 0.93;
+
+            // Рельєфна зернистість снігу та яскравий косий спалах уздовж грудкуватої снігової бровки!
+            float snowGrainRelief = 0.82 + 0.36 * gMed + 0.24 * gFine + 0.28 * gSparkle;
+            float trackRidgeRelief = 1.0 - rutWear * (0.30 * snowW + 0.18 * mudW);
+
+            vec3 lightSrc = uCarPos + vec3(uCarFwd.x * 1.6, 0.74, uCarFwd.y * 1.6);
+            vec3 toLight = normalize(lightSrc - vWorldPos);
+            float wrap = 0.52 * snowW + 0.38 * (1.0 - snowW);
+            float subSurf = clamp((dot(hfWorldMacroNormal, toLight) + wrap) / (1.0 + wrap), 0.0, 1.30);
+
+            float floorEnergy = nearSmooth * latCone * coreDistFade * snowCorridorOcc * subSurf * uHeadlightPower;
+            float bankRimEnergy = nearSmooth * latCone * bankDistFade * snowCorridorOcc * snowW * bankInnerWall * (1.20 + 0.95 * gFine) * uHeadlightPower;
+
+            vec3 snowLitHDR = vec3(2.08, 1.52, 1.06) * snowGrainRelief * trackRidgeRelief;
+            vec3 snowBankRimHDR = vec3(2.22, 1.60, 1.08) * (0.80 + 0.45 * gMed);
+            float mudSpecGlint = (0.35 + 1.55 * mudWetMask) * (0.75 + 0.55 * gFine);
+            vec3 mudLitHDR = (diffuseColor.rgb * 12.0 + vec3(0.50, 0.33, 0.19) * mudSpecGlint) * vec3(1.18, 0.88, 0.62);
+            vec3 asphLitHDR = (diffuseColor.rgb * 11.0 + vec3(0.16, 0.13, 0.10) * (1.0 - roughnessFactor)) * vec3(1.15, 0.90, 0.68);
+
+            vec3 totalFloorHDR = snowLitHDR * snowW + mudLitHDR * mudW + asphLitHDR * asphW;
+            gl_FragColor.rgb += totalFloorHDR * floorEnergy + snowBankRimHDR * bankRimEnergy;
+          }
+
+          // 2. Компактний насичений рубіново-червоний ореол стопів по снігових коліях позаду авто (5..7.5 м, далі — темно-синій сніг 1:1 фото!)
+          float behindDist = -alongFwd - 1.55;
+          if (behindDist > -1.2 && behindDist < 9.5) {
+            float dNorm = max(0.0, behindDist) / 4.25;
+            float rearRamp = smoothstep(-1.1, 0.55, behindDist) * exp(-pow(dNorm, 1.55));
+            float rearHalfW = 1.46 + max(0.0, behindDist) * 0.23;
+            float rearLat = exp(-pow(abs(acrossRight) / rearHalfW, 2.0) * 1.28);
+            float rearCrest = roadHalfW + 0.35 + snowClumpShift * 0.55;
+            float rearOcc = 1.0 - snowW * smoothstep(rearCrest - 0.1, rearCrest + 0.55, absAcross) * 0.86;
+
+            // Дві свіжі колії та права снігова бровка позаду авто виразно ловлять рубіновий блік!
+            float dualTrackBoost = exp(-pow((abs(acrossRight) - 0.78) / 0.40, 2.0));
+            float rearTrackCatch = (0.45 + 0.72 * dualTrackBoost + 0.45 * rutWear + 0.78 * bankInnerWall * snowW) * (0.80 + 0.40 * gMed);
+            vec3 rubyHDR = vec3(2.50, 0.070, 0.050);
+            float surfaceReflect = 0.88 * snowW + (0.38 + 0.68 * mudWetMask) * mudW + 0.44 * asphW;
+
+            gl_FragColor.rgb += rubyHDR * rearRamp * rearLat * rearOcc * rearTrackCatch * surfaceReflect * uBrakePower;
+          }
+
+          #include <dithering_fragment>
           `
         );
     };
 
-    mat.customProgramCacheKey = () => 'deformable-mudrunner-terrain-v1';
+    mat.customProgramCacheKey = () => 'nordic-float16-subsurface-terrain-v4';
     return mat;
   }
 }
@@ -729,20 +875,15 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 function computeZoneWeights(u: number): { snow: number; mud: number; asphalt: number } {
-  // u in [0..1):
-  // 0.00 .. 0.37 -> Нічний засніжений ліс (СТАРТ на u ~ 0.09)
-  // 0.37 .. 0.69 -> Розтала лісова багнюка / торф'яне болото
-  // 0.69 .. 1.00 -> Чисте гірське асфальтове шосе
   const distCircular = (a: number, b: number) => {
     let d = Math.abs(a - b);
     if (d > 0.5) d = 1.0 - d;
     return d;
   };
 
-  // Плавні переходи шириною ~18 м між трьома біомами маршруту
   const wSnowRaw = Math.max(0, 1.0 - smoothstep(0.15, 0.23, distCircular(u, 0.18)));
-  const wMudRaw = Math.max(0, 1.0 - smoothstep(0.13, 0.21, distCircular(u, 0.53)));
-  const wAsphRaw = Math.max(0, 1.0 - smoothstep(0.12, 0.20, distCircular(u, 0.84)));
+  const wMudRaw = Math.max(0, 1.0 - smoothstep(0.13, 0.21, distCircular(u, 0.52)));
+  const wAsphRaw = Math.max(0, 1.0 - smoothstep(0.13, 0.21, distCircular(u, 0.84)));
 
   const sum = wSnowRaw + wMudRaw + wAsphRaw || 1;
   return {

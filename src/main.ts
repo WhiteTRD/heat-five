@@ -28,7 +28,7 @@ const isMobileGPU =
   window.matchMedia('(pointer: coarse)').matches || Math.min(window.innerWidth, window.innerHeight) < 600;
 
 let rotationMode: ScreenRotationMode = 'auto';
-let activeTuning: TuningConfig = createDefaultTuning(1);
+let activeTuning: TuningConfig = createDefaultTuning(4);
 let activeArtStyle: ArtStyleId = 'painterly_gouache';
 
 const urlParams = new URLSearchParams(window.location.search);
@@ -54,14 +54,13 @@ const renderer = new THREE.WebGLRenderer({
 renderer.setPixelRatio(targetDpr);
 const initVp = getEffectiveViewport();
 renderer.setSize(initVp.w, initVp.h);
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMapping = THREE.AgXToneMapping;
 renderer.toneMappingExposure = ART_STYLE_PRESETS[activeArtStyle].exposure;
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.enabled = false;
 appEl.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-void buildProceduralNightEnvMap;
+scene.environment = buildProceduralNightEnvMap(renderer);
 
 let weatherIdx = 0;
 let tireIdx = 0;
@@ -116,12 +115,12 @@ scene.add(styleLabStage.group);
 const cameraRig = new TactileCameraRig(initVp.w / initVp.h);
 const sound = new ProceduralSoundEngine();
 
-// 3. Пост-обробка (4x MSAA + м'який делікатний Bloom + гуашевий Kuwahara шейдер!)
+// 3. Пост-обробка у повному 16-бітному HDR (HalfFloatType зберігає яскраве вершкове світло фар > 1.0 до AgXToneMapping!)
 const msaaTarget = new THREE.WebGLRenderTarget(
   Math.max(1, Math.floor(initVp.w * targetDpr)),
   Math.max(1, Math.floor(initVp.h * targetDpr)),
   {
-    type: THREE.UnsignedByteType,
+    type: THREE.HalfFloatType,
     format: THREE.RGBAFormat,
     samples: isMobileGPU ? 0 : 2,
   }
@@ -157,27 +156,14 @@ const applyLightingAndPostForState = () => {
   bloomPass.threshold = preset.bloomThreshold;
   styleGrade.setStyle(activeArtStyle);
 
-  scene.background = new THREE.Color(w.isIceMode ? 0x5c6e87 : preset.skyHex);
-  fog.color.setHex(w.isIceMode ? 0x677994 : preset.fogHex);
-  fog.density = preset.fogDensity;
-  hemiLight.color.setHex(preset.hemiSkyHex);
+  scene.background = new THREE.Color(w.skyColor);
+  fog.color.setHex(w.fogColor);
+  fog.density = w.fogDensity;
+  hemiLight.color.setHex(w.ambientColor);
   hemiLight.groundColor.setHex(preset.hemiGroundHex);
-  hemiLight.intensity = preset.hemiIntensity;
-  moonLight.color.setHex(preset.keyLightHex);
-  moonLight.intensity = preset.keyLightIntensity;
-
-  const sd = hud.isStyleLabOpen ? 38 : 54;
-  moonLight.shadow.camera.left = -sd;
-  moonLight.shadow.camera.right = sd;
-  moonLight.shadow.camera.top = sd;
-  moonLight.shadow.camera.bottom = -sd;
-  moonLight.shadow.camera.updateProjectionMatrix();
-
-  if (hud.isStyleLabOpen) {
-    moonLight.position.set(-24, 38, 24);
-    moonLight.target.position.set(0.6, 0, 1.0);
-    moonLight.target.updateMatrixWorld();
-  }
+  hemiLight.intensity = w.ambientIntensity;
+  moonLight.color.setHex(w.moonColor);
+  moonLight.intensity = w.moonIntensity;
   cityRenderer.applyWeather(w);
 };
 
@@ -247,6 +233,7 @@ const toggleMute = () => {
 
 const resetCar = () => {
   carPhysics.reset(SPAWN_POSE.x, SPAWN_POSE.z, SPAWN_POSE.yaw);
+  cameraRig.snapToCar(carPhysics);
   propsPhysics.resetAll();
   cityRenderer.syncProps(propsPhysics);
   vfx.clearSkidOrigin();
@@ -423,15 +410,10 @@ function frame(now: number): void {
 
   const ctrl = hud.isGarageOpen
     ? { throttle: 0, brake: 1, steer: 0, handbrake: false, nitro: false }
-    : input.poll(carPhysics.speedKmh);
+    : input.poll(carPhysics.speedKmh, rawDt);
   touchOverlay.updateHudState(carPhysics, rawDt);
 
-  if (hitStopRemaining > 0) {
-    hitStopRemaining -= rawDt;
-    cameraRig.update(rawDt, carPhysics);
-    composer.render();
-    return;
-  }
+  void hitStopRemaining;
 
   accumulator += rawDt;
   let frameConeHits = 0;
@@ -444,20 +426,15 @@ function frame(now: number): void {
       frameConeHits += propsPhysics.recentHits;
 
       if (carPhysics.justLanded) {
-        cameraRig.addShake(0.28);
+        cameraRig.addShake(0.20);
         frameConeHits += 1;
       }
 
       if (carPhysics.collisionEvents.length > 0) {
-        vfx.emitCollisionSparks(carPhysics.collisionEvents);
         for (const ev of carPhysics.collisionEvents) {
-          if (!ev.isScrape && ev.impactSpeed > 8.5 && hitStopCooldown <= 0) {
-            hitStopRemaining = 0.032;
-            hitStopCooldown = 0.55;
-            cameraRig.addShake(Math.min(0.75, ev.impactSpeed * 0.05));
-            navigator.vibrate?.(20);
-          } else if (ev.impactSpeed > 3.0) {
-            cameraRig.addShake(0.15);
+          if (!ev.isScrape && ev.impactSpeed > 6.5 && hitStopCooldown <= 0) {
+            hitStopCooldown = 0.45;
+            cameraRig.addShake(Math.min(0.45, ev.impactSpeed * 0.035));
           }
         }
       }
@@ -471,9 +448,21 @@ function frame(now: number): void {
     accumulator = 0;
   }
 
-  moonLight.position.set(carPhysics.x - 24, 40, carPhysics.z + 24);
+  moonLight.position.set(carPhysics.x - 24, 42, carPhysics.z + 24);
   moonLight.target.position.set(carPhysics.x, 0, carPhysics.z);
   moonLight.target.updateMatrixWorld();
+
+  cityRenderer.terrain.commitFrameUpdates();
+  const isBraking = ctrl.brake > 0.1 || ctrl.handbrake;
+  cityRenderer.terrain.updateCarLightUniforms(
+    carPhysics.x,
+    carPhysics.y,
+    carPhysics.z,
+    carPhysics.yaw,
+    carPhysics.steerAngle,
+    currentWeather().headlightIntensity,
+    isBraking
+  );
 
   const activeNeon = NEON_PRESETS[activeTuning.neonIndex];
   cityRenderer.syncProps(propsPhysics);
@@ -502,8 +491,17 @@ function frame(now: number): void {
   composer.render();
 }
 
-// Стартуємо з миттєвим розрахунком висоти лісової колії під колесами на 1-му кадрі!
+// Стартуємо з миттєвим розрахунком висоти лісової колії та світла фар на 1-му кадрі!
 carPhysics.step(1 / 60, { throttle: 0, brake: 0, steer: 0, handbrake: false, nitro: false }, cityLayout, currentWeather(), currentTires(), cityRenderer.terrain);
+cityRenderer.terrain.updateCarLightUniforms(
+  carPhysics.x,
+  carPhysics.y,
+  carPhysics.z,
+  carPhysics.yaw,
+  0,
+  currentWeather().headlightIntensity,
+  false
+);
 requestAnimationFrame(frame);
 
 // Режим фотозйомки [F9] та dev-автоверифікації (?autosnap=1)

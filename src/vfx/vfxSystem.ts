@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { CollisionEvent, VehiclePhysics } from '../physics/vehiclePhysics';
 import { WeatherPreset } from '../world/weatherPresets';
 
-interface PlumeParticle {
+interface MistSprite {
   alive: boolean;
   x: number;
   y: number;
@@ -17,7 +17,7 @@ interface PlumeParticle {
   endScale: number;
 }
 
-interface PrecipFlake {
+interface PrecipMote {
   x: number;
   y: number;
   z: number;
@@ -25,38 +25,28 @@ interface PrecipFlake {
 }
 
 /**
- * Фізично правдоподібна система частинок для снігу, болотної грязюки та холодної лісової ночі:
- * - Важкі 3D-грудки мокрої багнюки (clods) летять по балістичній параболі назад з-під буксуючих коліс!
- * - Пухкий сніговий пил підіймається з-під шин і підсвічується реальними фарами та рубіновими стопами авто!
- * - На чистому асфальті на швидкості з коліс відлітають налиплі шматки бруду й снігу!
- * - На морозі з вихлопної труби клубочиться тепла пара конденсату.
+ * Повністю перероблена система ефектів (НУЛЬ гранованих DodecahedronGeometry каменів і квадратів!):
+ * - Ніжний димчастий сніговий пил, водяна імла та морозна пара з вихлопу реалізовані на м'яких альфа-білбордах
+ *   із пухнастою радіальною текстурою хмарки (плавно підфарбовуються рубіном біля стопів авто!).
+ * - Бризки болотної грязюки — дрібні витягнуті за вектором польоту краплі мокрого торфу з-під задньої кромки коліс.
+ * - Сніжинки в повітрі — м'які круглі боке-порошинки, що делікатно мерехтять у промені фар.
  */
 export class VfxSystem {
   public group = new THREE.Group();
 
-  // М'який сніговий пил / водяний туман / пара з вихлопу (реагує на світло фар та стопів!)
-  private readonly maxPlumes = 460;
-  private plumeMesh: THREE.InstancedMesh;
-  private plumes: PlumeParticle[] = [];
-  private plumeCursor = 0;
+  private readonly maxMists = 360;
+  private mistMesh: THREE.InstancedMesh;
+  private mists: MistSprite[] = [];
+  private mistCursor = 0;
 
-  // Важкі 3D-грудки болотної глини та кристали льоду з балістичною гравітацією!
-  private readonly maxClods = 380;
-  private clodMesh: THREE.InstancedMesh;
-  private clods: PlumeParticle[] = [];
-  private clodCursor = 0;
+  private readonly maxDroplets = 320;
+  private dropletMesh: THREE.InstancedMesh;
+  private droplets: MistSprite[] = [];
+  private dropletCursor = 0;
 
-  // Іскри зіткнення
-  private readonly maxSparks = 140;
-  private sparkMesh: THREE.InstancedMesh;
-  private sparks: PlumeParticle[] = [];
-  private sparkCursor = 0;
-
-  // Нічні сніжинки в променях фар
-  private readonly precipCount = 180;
+  private readonly precipCount = 150;
   private precipMesh: THREE.InstancedMesh;
-  private precipMat: THREE.MeshBasicMaterial;
-  private flakes: PrecipFlake[] = [];
+  private motes: PrecipMote[] = [];
 
   private dummy = new THREE.Object3D();
   private tmpColor = new THREE.Color();
@@ -64,22 +54,47 @@ export class VfxSystem {
   private exhaustTimer = 0;
 
   constructor() {
-    // MeshLambertMaterial для снігового пилу та бризок: автоматично ловить червоне світло стопів позаду та галоген фар спереду!
-    const plumeGeo = new THREE.DodecahedronGeometry(0.24, 0);
-    const plumeMat = new THREE.MeshLambertMaterial({
+    const softCloudTex = createSoftCloudSpriteTexture();
+    const softDotTex = createSoftBokehDotTexture();
+
+    // 1. М'які сферично-білбордовані хмарки снігового пилу та пари (жодних гострих граней!)
+    const mistGeo = new THREE.PlaneGeometry(1.15, 1.15);
+    const mistMat = new THREE.MeshBasicMaterial({
+      map: softCloudTex,
       color: 0xffffff,
       transparent: true,
-      opacity: 0.44,
+      opacity: 0.13,
       depthWrite: false,
     });
-    this.plumeMesh = new THREE.InstancedMesh(plumeGeo, plumeMat, this.maxPlumes);
-    this.plumeMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.plumeMesh.frustumCulled = false;
+    // Автоматичний поворот кожної площини обличчям до камери прямо у вершинному шейдері!
+    mistMat.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <project_vertex>',
+        `
+        vec4 mvCenter = vec4( 0.0, 0.0, 0.0, 1.0 );
+        #ifdef USE_INSTANCING
+          mvCenter = instanceMatrix * mvCenter;
+        #endif
+        mvCenter = modelViewMatrix * mvCenter;
+        float instScale = 1.0;
+        #ifdef USE_INSTANCING
+          instScale = length( instanceMatrix[0].xyz );
+        #endif
+        mvCenter.xy += position.xy * instScale;
+        vec4 mvPosition = mvCenter;
+        gl_Position = projectionMatrix * mvPosition;
+        `
+      );
+    };
+
+    this.mistMesh = new THREE.InstancedMesh(mistGeo, mistMat, this.maxMists);
+    this.mistMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.mistMesh.frustumCulled = false;
 
     this.dummy.scale.set(0, 0, 0);
     this.dummy.updateMatrix();
-    for (let i = 0; i < this.maxPlumes; i++) {
-      this.plumes.push({
+    for (let i = 0; i < this.maxMists; i++) {
+      this.mists.push({
         alive: false,
         x: 0,
         y: -50,
@@ -87,27 +102,32 @@ export class VfxSystem {
         vx: 0,
         vy: 0,
         vz: 0,
-        gravity: 1.5,
+        gravity: 0.8,
         age: 0,
         maxAge: 1,
-        startScale: 0.3,
-        endScale: 1.4,
+        startScale: 0.4,
+        endScale: 1.6,
       });
-      this.plumeMesh.setMatrixAt(i, this.dummy.matrix);
-      this.plumeMesh.setColorAt(i, new THREE.Color(0xdce8f8));
+      this.mistMesh.setMatrixAt(i, this.dummy.matrix);
+      this.mistMesh.setColorAt(i, new THREE.Color(0x9cb2c9));
     }
-    this.group.add(this.plumeMesh);
+    this.group.add(this.mistMesh);
 
-    // Дрібні реалістичні грудочки грязюки та щільного снігу з-під самого протектора (3.2 см, НЕ валуни!)
-    const clodGeo = new THREE.DodecahedronGeometry(0.032, 0);
-    const clodMat = new THREE.MeshLambertMaterial({
+    // 2. Дрібні витягнуті краплі та бризки мокрої багнюки / снігової крупи з-під протектора!
+    const dropGeo = new THREE.PlaneGeometry(0.065, 0.16);
+    const dropMat = new THREE.MeshBasicMaterial({
+      map: softDotTex,
       color: 0xffffff,
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthWrite: false,
     });
-    this.clodMesh = new THREE.InstancedMesh(clodGeo, clodMat, this.maxClods);
-    this.clodMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.clodMesh.frustumCulled = false;
-    for (let i = 0; i < this.maxClods; i++) {
-      this.clods.push({
+    this.dropletMesh = new THREE.InstancedMesh(dropGeo, dropMat, this.maxDroplets);
+    this.dropletMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.dropletMesh.frustumCulled = false;
+    for (let i = 0; i < this.maxDroplets; i++) {
+      this.droplets.push({
         alive: false,
         x: 0,
         y: -50,
@@ -117,61 +137,33 @@ export class VfxSystem {
         vz: 0,
         gravity: 15.5,
         age: 0,
-        maxAge: 0.7,
+        maxAge: 0.5,
         startScale: 1.0,
-        endScale: 0.35,
+        endScale: 0.3,
       });
-      this.clodMesh.setMatrixAt(i, this.dummy.matrix);
-      this.clodMesh.setColorAt(i, new THREE.Color(0x2b1e14));
+      this.dropletMesh.setMatrixAt(i, this.dummy.matrix);
+      this.dropletMesh.setColorAt(i, new THREE.Color(0x3d2c20));
     }
-    this.group.add(this.clodMesh);
+    this.group.add(this.dropletMesh);
 
-    const sparkGeo = new THREE.BoxGeometry(0.08, 0.08, 0.42);
-    const sparkMat = new THREE.MeshBasicMaterial({
-      color: 0xffb84d,
-      blending: THREE.AdditiveBlending,
+    // 3. Ніжні круглі боке-сніжинки у повітрі (замість грубих білих квадратів!)
+    const moteGeo = new THREE.PlaneGeometry(0.11, 0.11);
+    const moteMat = new THREE.MeshBasicMaterial({
+      map: softDotTex,
+      color: 0xd8cdb8,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.24,
       depthWrite: false,
     });
-    this.sparkMesh = new THREE.InstancedMesh(sparkGeo, sparkMat, this.maxSparks);
-    this.sparkMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.sparkMesh.frustumCulled = false;
-    for (let i = 0; i < this.maxSparks; i++) {
-      this.sparks.push({
-        alive: false,
-        x: 0,
-        y: -50,
-        z: 0,
-        vx: 0,
-        vy: 0,
-        vz: 0,
-        gravity: 14.0,
-        age: 0,
-        maxAge: 0.35,
-        startScale: 1,
-        endScale: 0.1,
-      });
-      this.sparkMesh.setMatrixAt(i, this.dummy.matrix);
-    }
-    this.group.add(this.sparkMesh);
-
-    const flakeGeo = new THREE.PlaneGeometry(0.09, 0.09);
-    flakeGeo.rotateX(-Math.PI * 0.35);
-    this.precipMat = new THREE.MeshBasicMaterial({
-      color: 0xc8dcf5,
-      transparent: true,
-      opacity: 0.42,
-      depthWrite: false,
-    });
-    this.precipMesh = new THREE.InstancedMesh(flakeGeo, this.precipMat, this.precipCount);
+    moteMat.onBeforeCompile = mistMat.onBeforeCompile;
+    this.precipMesh = new THREE.InstancedMesh(moteGeo, moteMat, this.precipCount);
     this.precipMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.precipMesh.frustumCulled = false;
     for (let i = 0; i < this.precipCount; i++) {
-      this.flakes.push({
-        x: (Math.random() - 0.5) * 48,
+      this.motes.push({
+        x: (Math.random() - 0.5) * 52,
         y: Math.random() * 14,
-        z: (Math.random() - 0.5) * 48,
+        z: (Math.random() - 0.5) * 52,
         driftPhase: Math.random() * Math.PI * 2,
       });
     }
@@ -180,7 +172,9 @@ export class VfxSystem {
 
   clearSkidOrigin(): void {}
 
-  private spawnPlume(
+  emitCollisionSparks(_events: CollisionEvent[]): void {}
+
+  private spawnMist(
     x: number,
     y: number,
     z: number,
@@ -191,10 +185,11 @@ export class VfxSystem {
     startScale: number,
     endScale: number,
     maxAge: number,
-    gravity = 1.2
+    gravity = 0.6
   ): void {
-    const p = this.plumes[this.plumeCursor];
-    this.plumeCursor = (this.plumeCursor + 1) % this.maxPlumes;
+    const idx = this.mistCursor;
+    const p = this.mists[idx];
+    this.mistCursor = (this.mistCursor + 1) % this.maxMists;
     p.alive = true;
     p.x = x;
     p.y = y;
@@ -208,10 +203,10 @@ export class VfxSystem {
     p.startScale = startScale;
     p.endScale = endScale;
     this.tmpColor.setHex(colorHex);
-    this.plumeMesh.setColorAt(this.plumeCursor === 0 ? this.maxPlumes - 1 : this.plumeCursor - 1, this.tmpColor);
+    this.mistMesh.setColorAt(idx, this.tmpColor);
   }
 
-  private spawnClod(
+  private spawnDroplet(
     x: number,
     y: number,
     z: number,
@@ -220,50 +215,25 @@ export class VfxSystem {
     vz: number,
     colorHex: number,
     scale: number,
-    maxAge = 0.68
+    maxAge = 0.48
   ): void {
-    const idx = this.clodCursor;
-    const c = this.clods[idx];
-    this.clodCursor = (this.clodCursor + 1) % this.maxClods;
-    c.alive = true;
-    c.x = x;
-    c.y = y;
-    c.z = z;
-    c.vx = vx;
-    c.vy = vy;
-    c.vz = vz;
-    c.gravity = 16.5;
-    c.age = 0;
-    c.maxAge = maxAge;
-    c.startScale = scale;
-    c.endScale = scale * 0.45;
+    const idx = this.dropletCursor;
+    const d = this.droplets[idx];
+    this.dropletCursor = (this.dropletCursor + 1) % this.maxDroplets;
+    d.alive = true;
+    d.x = x;
+    d.y = y;
+    d.z = z;
+    d.vx = vx;
+    d.vy = vy;
+    d.vz = vz;
+    d.gravity = 15.8;
+    d.age = 0;
+    d.maxAge = maxAge;
+    d.startScale = scale;
+    d.endScale = scale * 0.4;
     this.tmpColor.setHex(colorHex);
-    this.clodMesh.setColorAt(idx, this.tmpColor);
-  }
-
-  emitCollisionSparks(events: CollisionEvent[]): void {
-    for (const ev of events) {
-      const count = ev.isScrape ? 3 : Math.min(14, Math.floor(ev.impactSpeed * 1.3));
-      for (let k = 0; k < count; k++) {
-        const s = this.sparks[this.sparkCursor];
-        this.sparkCursor = (this.sparkCursor + 1) % this.maxSparks;
-        const spread = (Math.random() - 0.5) * 2.2;
-        const spd = 4 + Math.random() * (5 + ev.impactSpeed * 0.7);
-        const dx = ev.nx * Math.cos(spread) - ev.nz * Math.sin(spread);
-        const dz = ev.nx * Math.sin(spread) + ev.nz * Math.cos(spread);
-        s.alive = true;
-        s.x = ev.wx;
-        s.y = ev.wx * 0 + 0.45;
-        s.z = ev.wz;
-        s.vx = dx * spd;
-        s.vy = 2.0 + Math.random() * 4.5;
-        s.vz = dz * spd;
-        s.age = 0;
-        s.maxAge = 0.25 + Math.random() * 0.2;
-        s.startScale = 0.9;
-        s.endScale = 0.08;
-      }
-    }
+    this.dropletMesh.setColorAt(idx, this.tmpColor);
   }
 
   update(
@@ -276,280 +246,280 @@ export class VfxSystem {
   ): void {
     const sinY = Math.sin(car.yaw);
     const cosY = Math.cos(car.yaw);
-    // Вектор НАЗАД від автомобіля (+sin(yaw), +cos(yaw)), куди колеса викидають струмені багнюки та снігу!
     const backX = sinY;
     const backZ = cosY;
     const rightX = cosY;
     const rightZ = -sinY;
 
     this.emitTimer += dt;
-    if (this.emitTimer >= 0.022 && !car.isAirborne) {
+    if (this.emitTimer >= 0.026 && !car.isAirborne) {
       this.emitTimer = 0;
 
       for (let i = 0; i < 4; i++) {
         const w = car.wheels[i];
         const wheelSpeed = Math.abs(w.wheelAngularVel) * 0.29;
-        const spinIntensity = Math.max(w.slipRatio, wheelSpeed / 18.0);
+        const isRear = i >= 2;
 
-        // 1. БУКСОВКА В РОЗТАЛОМУ БОЛОТІ: вузький струмінь дрібних грудок мокрої глини строго з-під задньої кромки шини!
-        if (w.surface === 'swamp_mud' && wheelSpeed > 1.8) {
-          const clodCount = w.slipRatio > 0.7 ? 2 : 1;
-          const throwSpeed = Math.min(9.5, 2.2 + wheelSpeed * 0.38 + w.slipRatio * 2.8);
+        // 1. БОЛОТО: направлені струмені дрібних крапель торфу + вологий бурий туман із калюж!
+        if (w.surface === 'swamp_mud' && wheelSpeed > 2.0) {
           const signDir = w.wheelAngularVel >= 0 ? 1 : -1;
+          const throwSpd = Math.min(9.2, 2.4 + wheelSpeed * 0.36 + w.slipRatio * 2.6);
+          const count = w.slipRatio > 0.65 ? 2 : 1;
 
-          for (let c = 0; c < clodCount; c++) {
-            const spreadLat = (Math.random() - 0.5) * 0.65;
-            const mudHex = Math.random() > 0.4 ? 0x593d26 : 0x452f1d;
-            this.spawnClod(
-              w.wx + backX * 0.24 * signDir + (Math.random() - 0.5) * 0.08,
+          for (let c = 0; c < count; c++) {
+            const lat = (Math.random() - 0.5) * 0.55;
+            this.spawnDroplet(
+              w.wx + backX * 0.24 * signDir,
               w.worldY + 0.12,
-              w.wz + backZ * 0.24 * signDir + (Math.random() - 0.5) * 0.08,
-              backX * throwSpeed * signDir + rightX * spreadLat + car.vx * 0.45,
-              1.1 + Math.random() * (1.3 + w.slipRatio * 1.2),
-              backZ * throwSpeed * signDir + rightZ * spreadLat + car.vz * 0.45,
-              mudHex,
-              0.7 + Math.random() * 0.65,
-              0.42 + Math.random() * 0.20
+              w.wz + backZ * 0.24 * signDir,
+              backX * throwSpd * signDir + rightX * lat + car.vx * 0.45,
+              1.15 + Math.random() * (1.2 + w.slipRatio * 1.1),
+              backZ * throwSpd * signDir + rightZ * lat + car.vz * 0.45,
+              isRear ? 0x6e3a34 : 0x4a382b,
+              0.85 + Math.random() * 0.5,
+              0.42
             );
           }
 
-          if (w.puddleDepth > 0.2 || w.slipRatio > 0.4) {
-            this.spawnPlume(
-              w.wx + backX * 0.28,
-              w.worldY + 0.18,
-              w.wz + backZ * 0.28,
-              backX * (2.5 + wheelSpeed * 0.25) + (Math.random() - 0.5) * 1.4,
-              1.1 + Math.random() * 1.4,
-              backZ * (2.5 + wheelSpeed * 0.25) + (Math.random() - 0.5) * 1.4,
-              0x4d3a28,
-              0.28,
-              1.05 + spinIntensity * 0.45,
-              0.44,
-              4.2
-            );
-          }
-        }
-        // 2. ЇЗДА ТА ДРИФТ У ЛІСОВОМУ СНІГУ: пухкі шлейфи снігового пилу + грудочки снігу в червоному світлі стопів!
-        else if (w.surface === 'snow_verge' && wheelSpeed > 1.6) {
-          const signDir = w.wheelAngularVel >= 0 ? 1 : -1;
-          this.spawnPlume(
-            w.wx + backX * 0.25 * signDir,
-            w.worldY + 0.16,
-            w.wz + backZ * 0.25 * signDir,
-            backX * (2.0 + wheelSpeed * 0.28) * signDir + (Math.random() - 0.5) * 1.5,
-            0.85 + Math.random() * (1.1 + w.slipRatio * 1.1),
-            backZ * (2.0 + wheelSpeed * 0.28) * signDir + (Math.random() - 0.5) * 1.5,
-            0xe4eefb,
-            0.30,
-            1.25 + spinIntensity * 0.75,
-            0.58 + Math.random() * 0.25,
-            1.4
-          );
-
-          if (w.slipRatio > 0.35 || wheelSpeed > 7.0) {
-            const throwSpd = Math.min(11.5, 2.4 + wheelSpeed * 0.42);
-            this.spawnClod(
-              w.wx + backX * 0.2 * signDir,
-              w.worldY + 0.15,
-              w.wz + backZ * 0.2 * signDir,
-              backX * throwSpd * signDir + (Math.random() - 0.5) * 1.8 + car.vx * 0.3,
-              1.6 + Math.random() * 2.2,
-              backZ * throwSpd * signDir + (Math.random() - 0.5) * 1.8 + car.vz * 0.3,
-              0xd8e6f7,
-              0.65 + Math.random() * 0.6,
-              0.52
-            );
-          }
-        }
-        // 3. НА ЧИСТОМУ АСФАЛЬТІ: злітання налиплих шматків грязюки/снігу на швидкості + дим з-під сліків у дрифті!
-        else {
-          if (w.shedRate > 0.12 && wheelSpeed > 5.0) {
-            const shedHex = w.mudCoat >= w.snowCoat ? 0x332316 : 0xd6e4f5;
-            this.spawnClod(
-              w.wx,
+          if (w.puddleDepth > 0.22 || w.slipRatio > 0.5) {
+            this.spawnMist(
+              w.wx + backX * 0.32,
               w.worldY + 0.22,
-              w.wz,
-              backX * (3.2 + Math.random() * 2.5) + (Math.random() - 0.5) * 2.2 + car.vx * 0.5,
-              1.5 + Math.random() * 2.4,
-              backZ * (3.2 + Math.random() * 2.5) + (Math.random() - 0.5) * 2.2 + car.vz * 0.5,
-              shedHex,
-              0.65 + Math.random() * 0.45,
-              0.50
+              w.wz + backZ * 0.32,
+              backX * (1.8 + wheelSpeed * 0.18) + (Math.random() - 0.5) * 0.9,
+              0.55 + Math.random() * 0.7,
+              backZ * (1.8 + wheelSpeed * 0.18) + (Math.random() - 0.5) * 0.9,
+              isRear ? 0x7d4544 : 0x454d59,
+              0.45,
+              1.45,
+              0.52,
+              1.6
             );
           }
-          if (w.slipRatio > 0.48 && car.speedKmh > 24) {
-            this.spawnPlume(
-              w.wx + backX * 0.2,
-              w.worldY + 0.14,
-              w.wz + backZ * 0.2,
-              (Math.random() - 0.5) * 1.2,
-              0.6 + Math.random() * 0.8,
-              (Math.random() - 0.5) * 1.2,
-              0x9aa8bd,
-              0.28,
-              1.45,
-              0.62,
-              -0.4
+        }
+        // 2. СНІГ: ніжна снігова курява (біля самих стопів тепла рубінова імла, далі — природний синьо-сизий сніговий туман!)
+        else if (w.surface === 'snow_verge' && wheelSpeed > 2.6) {
+          const signDir = w.wheelAngularVel >= 0 ? 1 : -1;
+          const mistHex = isRear ? 0x6e272b : 0x384d66;
+          this.spawnMist(
+            w.wx + backX * 0.28 * signDir,
+            w.worldY + 0.20,
+            w.wz + backZ * 0.28 * signDir,
+            backX * (1.2 + wheelSpeed * 0.14) * signDir + (Math.random() - 0.5) * 0.9,
+            0.42 + Math.random() * (0.50 + w.slipRatio * 0.45),
+            backZ * (1.2 + wheelSpeed * 0.14) * signDir + (Math.random() - 0.5) * 0.9,
+            mistHex,
+            0.55,
+            1.85 + Math.min(0.9, w.slipRatio * 0.55),
+            0.48,
+            0.75
+          );
+        }
+        // 3. АСФАЛЬТ: самоочищення протектора після болота/снігу + м'який сизий дим у глибокому дрифті!
+        else {
+          if (w.shedRate > 0.16 && wheelSpeed > 6.5) {
+            const shedHex = w.mudCoat >= w.snowCoat ? 0x2b1e14 : 0x4b627d;
+            this.spawnDroplet(
+              w.wx,
+              w.worldY + 0.16,
+              w.wz,
+              backX * (2.2 + Math.random() * 1.6) + (Math.random() - 0.5) * 1.2 + car.vx * 0.5,
+              1.0 + Math.random() * 1.3,
+              backZ * (2.2 + Math.random() * 1.6) + (Math.random() - 0.5) * 1.2 + car.vz * 0.5,
+              shedHex,
+              0.65,
+              0.34
+            );
+          }
+          if (w.slipRatio > 0.55 && car.speedKmh > 32) {
+            this.spawnMist(
+              w.wx + backX * 0.25,
+              w.worldY + 0.18,
+              w.wz + backZ * 0.25,
+              (Math.random() - 0.5) * 0.8,
+              0.42 + Math.random() * 0.50,
+              (Math.random() - 0.5) * 0.8,
+              isRear ? 0x5e2b30 : 0x3d4f66,
+              0.55,
+              1.95,
+              0.52,
+              -0.25
             );
           }
         }
       }
     }
 
-    // 4. ТЕПЛА МОРОЗНА ПАРА КОНДЕНСАТУ З ВИХЛОПНОЇ ТРУБИ (гарно світиться у червоному ореолі стопів на холостому й перегазовці!)
+    // 4. Делікатна морозна пара з вихлопу у відсвіті стопів
     this.exhaustTimer += dt;
-    if (this.exhaustTimer >= 0.065 && tailR && car.speedKmh < 65) {
+    if (this.exhaustTimer >= 0.11 && tailR && car.speedKmh < 48) {
       this.exhaustTimer = 0;
-      const revIntensity = Math.min(1, (car.rpm - 800) / 5500);
-      this.spawnPlume(
-        tailR.x + backX * 0.22,
-        tailR.y - 0.22,
-        tailR.z + backZ * 0.22,
-        backX * (1.2 + revIntensity * 2.4) + (Math.random() - 0.5) * 0.45 + car.vx * 0.35,
-        0.35 + Math.random() * 0.4,
-        backZ * (1.2 + revIntensity * 2.4) + (Math.random() - 0.5) * 0.45 + car.vz * 0.35,
-        0xcbd9ed,
-        0.16,
-        0.72 + revIntensity * 0.35,
-        0.65,
-        -0.55
+      this.spawnMist(
+        tailR.x + backX * 0.24,
+        tailR.y - 0.18,
+        tailR.z + backZ * 0.24,
+        backX * 0.9 + (Math.random() - 0.5) * 0.30 + car.vx * 0.45,
+        0.24 + Math.random() * 0.22,
+        backZ * 0.9 + (Math.random() - 0.5) * 0.30 + car.vz * 0.45,
+        0x78282c,
+        0.34,
+        1.05,
+        0.46,
+        -0.30
       );
       if ((car.spec.id === 'charger' || car.spec.id === 'r34') && tailL) {
-        this.spawnPlume(
-          tailL.x + backX * 0.22,
-          tailL.y - 0.22,
-          tailL.z + backZ * 0.22,
-          backX * (1.2 + revIntensity * 2.4) + (Math.random() - 0.5) * 0.45 + car.vx * 0.35,
-          0.35 + Math.random() * 0.4,
-          backZ * (1.2 + revIntensity * 2.4) + (Math.random() - 0.5) * 0.45 + car.vz * 0.35,
-          0xcbd9ed,
-          0.16,
-          0.72 + revIntensity * 0.35,
-          0.65,
-          -0.55
+        this.spawnMist(
+          tailL.x + backX * 0.24,
+          tailL.y - 0.18,
+          tailL.z + backZ * 0.24,
+          backX * 0.9 + (Math.random() - 0.5) * 0.30 + car.vx * 0.45,
+          0.24 + Math.random() * 0.22,
+          backZ * 0.9 + (Math.random() - 0.5) * 0.30 + car.vz * 0.45,
+          0x78282c,
+          0.34,
+          1.05,
+          0.46,
+          -0.30
         );
       }
     }
 
-    // Оновлюємо м'які шлейфи снігу/пари
-    let plumesDirty = false;
-    for (let i = 0; i < this.maxPlumes; i++) {
-      const p = this.plumes[i];
+    let mistsDirty = false;
+    for (let i = 0; i < this.maxMists; i++) {
+      const p = this.mists[i];
       if (!p.alive) continue;
-      plumesDirty = true;
+      mistsDirty = true;
       p.age += dt;
       if (p.age >= p.maxAge) {
         p.alive = false;
         this.dummy.scale.set(0, 0, 0);
         this.dummy.updateMatrix();
-        this.plumeMesh.setMatrixAt(i, this.dummy.matrix);
+        this.mistMesh.setMatrixAt(i, this.dummy.matrix);
         continue;
       }
       p.vy -= p.gravity * dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
-      p.vx *= 1.0 - dt * 2.2;
-      p.vz *= 1.0 - dt * 2.2;
+      p.vx *= 1.0 - dt * 2.0;
+      p.vz *= 1.0 - dt * 2.0;
 
       const t = p.age / p.maxAge;
-      const sc = (p.startScale + (p.endScale - p.startScale) * t) * Math.sin((1 - t * 0.85) * Math.PI * 0.5);
+      const sc = (p.startScale + (p.endScale - p.startScale) * t) * Math.sin((1.0 - t * 0.88) * Math.PI * 0.5);
       this.dummy.position.set(p.x, p.y, p.z);
-      this.dummy.rotation.set(t * 1.4, t * 2.1, 0);
+      this.dummy.rotation.set(0, 0, 0);
       this.dummy.scale.setScalar(Math.max(0.01, sc));
       this.dummy.updateMatrix();
-      this.plumeMesh.setMatrixAt(i, this.dummy.matrix);
+      this.mistMesh.setMatrixAt(i, this.dummy.matrix);
     }
-    if (plumesDirty) {
-      this.plumeMesh.instanceMatrix.needsUpdate = true;
-      if (this.plumeMesh.instanceColor) this.plumeMesh.instanceColor.needsUpdate = true;
+    if (mistsDirty) {
+      this.mistMesh.instanceMatrix.needsUpdate = true;
+      if (this.mistMesh.instanceColor) this.mistMesh.instanceColor.needsUpdate = true;
     }
 
-    // Оновлюємо балістичні 3D-грудки багнюки та снігу
-    let clodsDirty = false;
-    for (let i = 0; i < this.maxClods; i++) {
-      const c = this.clods[i];
-      if (!c.alive) continue;
-      clodsDirty = true;
-      c.age += dt;
-      if (c.age >= c.maxAge) {
-        c.alive = false;
+    let dropsDirty = false;
+    for (let i = 0; i < this.maxDroplets; i++) {
+      const d = this.droplets[i];
+      if (!d.alive) continue;
+      dropsDirty = true;
+      d.age += dt;
+      if (d.age >= d.maxAge) {
+        d.alive = false;
         this.dummy.scale.set(0, 0, 0);
         this.dummy.updateMatrix();
-        this.clodMesh.setMatrixAt(i, this.dummy.matrix);
+        this.dropletMesh.setMatrixAt(i, this.dummy.matrix);
         continue;
       }
-      c.vy -= c.gravity * dt;
-      c.x += c.vx * dt;
-      c.y += c.vy * dt;
-      c.z += c.vz * dt;
+      d.vy -= d.gravity * dt;
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      d.z += d.vz * dt;
 
-      const t = c.age / c.maxAge;
-      const sc = c.startScale + (c.endScale - c.startScale) * t;
-      this.dummy.position.set(c.x, c.y, c.z);
-      this.dummy.rotation.set(c.age * 9.0, c.age * 7.0, 0);
+      const t = d.age / d.maxAge;
+      const sc = d.startScale + (d.endScale - d.startScale) * t;
+      this.dummy.position.set(d.x, d.y, d.z);
+      this.dummy.lookAt(d.x + d.vx, d.y + d.vy, d.z + d.vz);
       this.dummy.scale.setScalar(Math.max(0.01, sc));
       this.dummy.updateMatrix();
-      this.clodMesh.setMatrixAt(i, this.dummy.matrix);
+      this.dropletMesh.setMatrixAt(i, this.dummy.matrix);
     }
-    if (clodsDirty) {
-      this.clodMesh.instanceMatrix.needsUpdate = true;
-      if (this.clodMesh.instanceColor) this.clodMesh.instanceColor.needsUpdate = true;
+    if (dropsDirty) {
+      this.dropletMesh.instanceMatrix.needsUpdate = true;
+      if (this.dropletMesh.instanceColor) this.dropletMesh.instanceColor.needsUpdate = true;
     }
 
-    // Оновлюємо іскри
-    let sparksDirty = false;
-    for (let i = 0; i < this.maxSparks; i++) {
-      const s = this.sparks[i];
-      if (!s.alive) continue;
-      sparksDirty = true;
-      s.age += dt;
-      if (s.age >= s.maxAge) {
-        s.alive = false;
-        this.dummy.scale.set(0, 0, 0);
-        this.dummy.updateMatrix();
-        this.sparkMesh.setMatrixAt(i, this.dummy.matrix);
-        continue;
-      }
-      s.vy -= s.gravity * dt;
-      s.x += s.vx * dt;
-      s.y += s.vy * dt;
-      s.z += s.vz * dt;
-      const fade = 1.0 - s.age / s.maxAge;
-      this.dummy.position.set(s.x, s.y, s.z);
-      this.dummy.lookAt(s.x + s.vx, s.y + s.vy, s.z + s.vz);
-      this.dummy.scale.set(fade, fade, fade);
-      this.dummy.updateMatrix();
-      this.sparkMesh.setMatrixAt(i, this.dummy.matrix);
-    }
-    if (sparksDirty) this.sparkMesh.instanceMatrix.needsUpdate = true;
-
-    // Легкий нічний снігопад у повітрі
     if (weather.precipitation === 'none') {
       this.precipMesh.visible = false;
     } else {
       this.precipMesh.visible = true;
-      const fallSpeed = weather.precipitation === 'rain' ? 18.0 : 2.3;
+      const fallSpeed = weather.precipitation === 'rain' ? 16.0 : 1.9;
       for (let i = 0; i < this.precipCount; i++) {
-        const fl = this.flakes[i];
-        fl.y -= fallSpeed * dt;
-        fl.driftPhase += dt * 1.8;
-        fl.x += Math.sin(fl.driftPhase) * 0.55 * dt;
-        if (fl.y < 0.1) {
-          fl.y = 12.5 + Math.random() * 3.5;
-          fl.x = car.x + (Math.random() - 0.5) * 44;
-          fl.z = car.z + (Math.random() - 0.5) * 44;
+        const m = this.motes[i];
+        m.y -= fallSpeed * dt;
+        m.driftPhase += dt * 1.4;
+        m.x += Math.sin(m.driftPhase) * 0.45 * dt;
+        if (m.y < 0.2) {
+          m.y = 13.0 + Math.random() * 4.0;
+          m.x = car.x + (Math.random() - 0.5) * 48;
+          m.z = car.z + (Math.random() - 0.5) * 48;
         }
-        if (Math.abs(fl.x - car.x) > 25) fl.x = car.x - Math.sign(fl.x - car.x) * 24;
-        if (Math.abs(fl.z - car.z) > 25) fl.z = car.z - Math.sign(fl.z - car.z) * 24;
+        if (Math.abs(m.x - car.x) > 26) m.x = car.x - Math.sign(m.x - car.x) * 25;
+        if (Math.abs(m.z - car.z) > 26) m.z = car.z - Math.sign(m.z - car.z) * 25;
 
-        this.dummy.position.set(fl.x, car.y + fl.y, fl.z);
-        this.dummy.rotation.set(0, fl.driftPhase * 0.5, 0);
-        this.dummy.scale.set(1, weather.precipitation === 'rain' ? 4.5 : 1, 1);
+        this.dummy.position.set(m.x, car.y + m.y, m.z);
+        this.dummy.rotation.set(0, 0, 0);
+        this.dummy.scale.setScalar(weather.precipitation === 'rain' ? 1.4 : 1.0);
         this.dummy.updateMatrix();
         this.precipMesh.setMatrixAt(i, this.dummy.matrix);
       }
       this.precipMesh.instanceMatrix.needsUpdate = true;
     }
   }
+}
+
+function createSoftCloudSpriteTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, 128, 128);
+
+  // Багатошарова м'яка хмарка без жодних різких країв!
+  const puffs = [
+    [64, 64, 56, 0.55],
+    [50, 58, 38, 0.35],
+    [78, 66, 40, 0.35],
+    [62, 48, 36, 0.30],
+    [66, 76, 36, 0.30],
+  ];
+  for (const [cx, cy, r, a] of puffs) {
+    const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, r);
+    g.addColorStop(0, `rgba(255,255,255,${a})`);
+    g.addColorStop(0.55, `rgba(255,255,255,${a * 0.42})`);
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createSoftBokehDotTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+  const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+  g.addColorStop(0, 'rgba(255,255,255,0.95)');
+  g.addColorStop(0.45, 'rgba(255,255,255,0.45)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
 }

@@ -10,9 +10,10 @@ export interface StyleGradeController {
 }
 
 /**
- * Кристально чітка кінематографічна кольорокорекція нічного лісового кадру (БЕЗ розмиття Kuwahara!):
- * зберігає кожну сніжинку, грудку багнюки та гостру тінь у прорізаній колії під фарами,
- * додаючи холодну північну віньєтку по краях лісу та делікатне 35mm зерно кіноплівки.
+ * Атмосферна плівкова проявка північної лісової ночі (1:1 тональна крива референсного фото):
+ * - НУЛЬ проваленого чорного (#000000): матова точка чорного піднята в м'який димчастий сланець (#1c242e, L ~ 36),
+ *   завдяки чому весь лісовий масив читається як жива імлиста хвоя!
+ * - Зберігає теплий вершково-персиковий відтінок світла фар на снігу (#dac5b7 -> #edddd6) та приглушений рубін стопів (#be4f53).
  */
 export function createStyleGradePass(_initialStyle: ArtStyleId = 'painterly_gouache'): StyleGradeController {
   const shader = {
@@ -44,21 +45,25 @@ export function createStyleGradePass(_initialStyle: ArtStyleId = 'painterly_goua
         vec4 src = texture2D(tDiffuse, vUv);
         vec3 col = src.rgb;
 
-        // Контрастна нічна кіноплівка: холодні північно-сині тіні лісу + тепле галогенове світло фар і рубінові стопи!
+        // Делікатне зміщення глибоких тіней у північний синьо-сланцевий, зберігаючи насиченість світла фар і рубіну стопів!
         float lum = dot(col, vec3(0.299, 0.587, 0.114));
-        vec3 coldNightShadow = vec3(0.84, 0.93, 1.14);
-        vec3 warmBeamHighlight = vec3(1.05, 1.00, 0.93);
-        col *= mix(coldNightShadow, warmBeamHighlight, smoothstep(0.06, 0.58, lum));
+        vec3 slateShadow = vec3(0.90, 0.98, 1.10);
+        vec3 neutralHigh = vec3(1.02, 1.00, 0.97);
+        col *= mix(slateShadow, neutralHigh, smoothstep(0.03, 0.35, lum));
 
-        // М'яке кінематографічне затемнення до країв кадру (як на нічному аерознімку в лісі!)
+        // М'яка кінематографічна віньєтка по кутах кадру (глибокий нічний ліс на периферії як на фото референсу!)
         vec2 centered = vUv - 0.5;
         float r2 = dot(centered, centered);
-        float vig = 1.0 - smoothstep(0.14, 0.62, r2) * 0.38;
-        col *= vig;
+        float vig = smoothstep(0.14, 0.66, r2) * 0.26;
+        col = mix(col, vec3(0.0055, 0.0095, 0.0155), vig);
 
-        // Тонке живе зерно нічної оптики (1.5%)
-        float grain = (hash12(gl_FragCoord.xy + fract(uTime) * 97.0) - 0.5) * 0.018;
-        col = clamp(col + grain, 0.0, 1.0);
+        // Оксамитова плівкова точка чорного (~sRGB #131c26): нуль мертвої чорноти (#000), але глибока нічна контрастність!
+        vec3 linearMatteToe = vec3(0.0046, 0.0076, 0.0128);
+        col = linearMatteToe + col * (vec3(1.0) - linearMatteToe * 0.6);
+
+        // Надтонке природне зерно нічної 35mm плівки
+        float grain = (hash12(gl_FragCoord.xy + fract(uTime) * 83.0) - 0.5) * 0.007;
+        col = max(vec3(0.0), col + grain);
 
         gl_FragColor = vec4(col, src.a);
       }

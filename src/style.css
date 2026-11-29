@@ -95,67 +95,63 @@ canvas {
 .hf-tuner-strip {
   display: flex;
   align-items: center;
-  gap: 6px;
-  background: linear-gradient(90deg, rgba(10, 14, 26, 0.90), rgba(16, 23, 40, 0.78));
-  border-left: 4px solid #ff9f1c;
-  border-bottom: 1px solid rgba(255, 159, 28, 0.35);
-  padding: 6px 12px 6px 10px;
-  transform: skewX(-11deg);
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  gap: 5px;
+  background: rgba(20, 29, 41, 0.54);
+  backdrop-filter: blur(6px);
+  border: 1px solid rgba(186, 204, 224, 0.16);
+  border-radius: 4px;
+  padding: 5px 10px;
 }
 
 .hf-badge {
-  transform: skewX(11deg);
-  font-weight: 800;
-  font-style: italic;
-  letter-spacing: 0.08em;
-  font-size: 17px;
-  color: #f8fafc;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  font-size: 14px;
+  color: #e6ddd5;
   margin-right: 6px;
   white-space: nowrap;
 }
 
 .hf-badge em {
-  color: #ff9f1c;
-  font-style: italic;
+  color: #d9a77d;
+  font-style: normal;
   margin-left: 2px;
-  text-shadow: 0 0 12px rgba(255, 159, 28, 0.48);
 }
 
 .hf-skew-btn {
   font-family: 'Chakra Petch', sans-serif;
-  font-size: 11.5px;
-  font-weight: 800;
+  font-size: 10.5px;
+  font-weight: 700;
   letter-spacing: 0.06em;
-  color: #cbd5e1;
-  background: rgba(30, 41, 59, 0.75);
-  border: 1px solid rgba(148, 163, 184, 0.32);
-  padding: 4px 10px;
+  color: rgba(226, 232, 240, 0.78);
+  background: rgba(30, 42, 58, 0.48);
+  border: 1px solid rgba(168, 188, 212, 0.20);
+  border-radius: 3px;
+  padding: 3px 8px;
   cursor: pointer;
   white-space: nowrap;
-  transition: all 0.12s ease;
+  transition: all 0.14s ease;
 }
 
 .hf-skew-btn span {
   display: inline-block;
-  transform: skewX(11deg);
 }
 
 .hf-skew-btn:hover {
-  border-color: #ff9f1c;
+  border-color: rgba(232, 200, 174, 0.65);
   color: #ffffff;
 }
 
 .hf-skew-btn.accent {
-  background: rgba(255, 159, 28, 0.20);
-  border-color: #ff9f1c;
-  color: #ffe599;
+  background: rgba(217, 167, 125, 0.16);
+  border-color: rgba(217, 167, 125, 0.45);
+  color: #f0dfd1;
 }
 
 .hf-skew-btn.active {
-  background: #ff9f1c;
-  border-color: #ff9f1c;
-  color: #090d16;
+  background: #d9a77d;
+  border-color: #d9a77d;
+  color: #121924;
 }
 
 .hf-skew-btn.mob-only {
@@ -246,41 +242,37 @@ canvas {
 }
 
 .hf-score-inline-wrap {
-  background: linear-gradient(270deg, rgba(10, 14, 26, 0.88), rgba(10, 14, 26, 0.45));
-  border-right: 4px solid #00e5ff;
-  padding: 4px 12px 4px 18px;
-  transform: skewX(-11deg);
+  background: rgba(20, 29, 41, 0.48);
+  border-right: 2px solid rgba(217, 167, 125, 0.55);
+  border-radius: 3px;
+  padding: 3px 10px 3px 14px;
   text-align: right;
 }
 
 .hf-score-label {
   display: block;
-  transform: skewX(11deg);
-  font-size: 9.5px;
-  font-weight: 800;
+  font-size: 9px;
+  font-weight: 700;
   letter-spacing: 0.12em;
-  color: #94a3b8;
+  color: rgba(186, 202, 222, 0.68);
 }
 
 .hf-score-value {
   display: block;
-  transform: skewX(11deg);
-  font-size: 26px;
-  font-weight: 800;
-  font-style: italic;
-  line-height: 1.02;
-  color: #f8fafc;
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.05;
+  color: #ede3da;
 }
 
 .hf-combo-slash {
   display: none;
   align-items: baseline;
   gap: 6px;
-  background: linear-gradient(90deg, rgba(255, 159, 28, 0.92), rgba(234, 88, 12, 0.92));
-  color: #090d16;
-  padding: 3px 11px;
-  transform: skewX(-11deg);
-  box-shadow: 0 0 18px rgba(255, 159, 28, 0.42);
+  background: rgba(217, 167, 125, 0.88);
+  color: #131b26;
+  border-radius: 3px;
+  padding: 2px 9px;
 }
 
 .hf-combo-slash.visible {
@@ -288,49 +280,49 @@ canvas {
 }
 
 .hf-combo-tag {
-  font-size: 10px;
-  font-weight: 900;
+  font-size: 9.5px;
+  font-weight: 800;
   letter-spacing: 0.08em;
 }
 
 .hf-combo-pts {
-  font-size: 15px;
-  font-weight: 900;
-  font-style: italic;
+  font-size: 14px;
+  font-weight: 800;
 }
 
 .hf-combo-mult {
-  font-size: 13px;
-  font-weight: 900;
-  color: #ffffff;
-  background: #090d16;
-  padding: 0 5px;
+  font-size: 12px;
+  font-weight: 800;
+  color: #f8fafc;
+  background: #17212e;
+  padding: 0 4px;
 }
 
 .hf-minimap-frame {
   pointer-events: auto;
-  background: rgba(9, 13, 24, 0.88);
-  border: 2px solid rgba(148, 163, 184, 0.36);
-  border-bottom-color: #ff9f1c;
-  padding: 3px;
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
+  background: rgba(18, 26, 37, 0.58);
+  border: 1px solid rgba(168, 188, 212, 0.24);
+  border-radius: 4px;
+  padding: 2px;
 }
 
 #hf-minimap {
-  width: 104px;
-  height: 104px;
+  width: 96px;
+  height: 96px;
   display: block;
+  opacity: 0.88;
 }
 
-/* ================= АНАЛОГОВИЙ ТАХОМЕТР ПРАВИЙ НИЖНІЙ КУТ ================= */
+/* ================= ТАХОМЕТР ТА НИЖНІ ПІДКАЗКИ (СТРИМАНА ПІВНІЧНА ЕСТЕТИКА) ================= */
 .hf-tach-cluster {
   position: absolute;
   right: max(8px, env(safe-area-inset-right));
   bottom: max(4px, env(safe-area-inset-bottom));
-  width: 210px;
-  height: 180px;
+  width: 196px;
+  height: 168px;
   pointer-events: none;
   z-index: 7;
+  opacity: 0.84;
 }
 
 #hf-tach-canvas {
@@ -341,23 +333,23 @@ canvas {
 
 .hf-bottom-keys {
   display: flex;
-  gap: 12px;
-  font-size: 10.5px;
-  font-weight: 700;
+  gap: 11px;
+  font-size: 10px;
+  font-weight: 600;
   letter-spacing: 0.06em;
-  color: rgba(203, 213, 225, 0.72);
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+  color: rgba(196, 210, 226, 0.56);
 }
 
 kbd {
   font-family: 'Chakra Petch', sans-serif;
-  font-size: 10px;
-  font-weight: 800;
+  font-size: 9.5px;
+  font-weight: 700;
   padding: 1px 5px;
   margin-right: 3px;
-  background: rgba(15, 23, 42, 0.85);
-  border: 1px solid rgba(255, 159, 28, 0.45);
-  color: #ffd166;
+  background: rgba(24, 34, 48, 0.62);
+  border: 1px solid rgba(217, 167, 125, 0.30);
+  border-radius: 2px;
+  color: #e6d5c5;
 }
 
 /* ================= ШОУРУМ ГАРАЖА STREET SPEC ================= */
@@ -458,16 +450,17 @@ kbd {
 }
 
 .hf-terrain-readout {
-  margin-top: 6px;
+  margin-top: 5px;
   display: inline-block;
-  padding: 4px 10px;
+  padding: 3px 9px;
   font-family: 'Chakra Petch', sans-serif;
-  font-size: 11px;
-  font-weight: 800;
+  font-size: 10px;
+  font-weight: 600;
   letter-spacing: 0.08em;
-  color: #dbeafe;
-  background: rgba(8, 15, 28, 0.78);
-  border-left: 2px solid #fbbf24;
+  color: rgba(230, 221, 213, 0.82);
+  background: rgba(18, 26, 37, 0.48);
+  border-left: 2px solid rgba(217, 167, 125, 0.65);
+  border-radius: 2px;
 }
 
 .hf-garage-cars-row,
