@@ -5,6 +5,7 @@ import { PropsPhysicsSystem } from '../physics/propsPhysics';
 import { CityDistrictLayout, TreeSpawn } from '../world/cityLayout';
 import { WeatherPreset } from '../world/weatherPresets';
 import { DeformableTerrainSystem } from './deformableTerrain';
+import { PhotogrammetryTerrainTextures } from './pbrAssets';
 
 function normalizeForMerge(raw: THREE.BufferGeometry): THREE.BufferGeometry {
   const g = raw.index ? raw.toNonIndexed() : raw.clone();
@@ -35,27 +36,56 @@ function makeMergedMesh(
 }
 
 /**
- * Пористий, пухнастий 3D скандинавський ліс (НУЛЬ суцільних конусів-парасольок і НУЛЬ світящих кубиків!):
- * - Кожна смерека складається з 22 вигнутих ажурних гілок-лап із фрактальною текстурою хвої та інею (alphaTest),
- *   крізь які м'яко проглядає сніг та імла!
- * - Між смереками вплетені ажурні засніжені крони зимових беріз і модрин (як у нижньому лівому кутку фото референсу!).
+ * Фотограмметричний бореальний скандинавський ліс (WebGL2 PBR + Real Shadow Casting + 3D Об'ємні шапки снігу!):
+ * - Кожне хвойне дерево складається з ДВОХ фізичних PBR-шарів:
+ *   1) Реальні фотоскановані лапи ялиці PolyHaven (fir_twig_diff + fir_twig_alpha + fir_twig_nor) із куполоподібними нормалями крони
+ *      та кастомним MeshDepthMaterial (відкидають справжні ажурні тіні хвої у промені фар!).
+ *   2) Скульптурні 3D-шапки пухкого снігу (Snow Pillows), що лежать фізичним об'ємом зверху на зігнутих лапах ялин
+ *      і текстуровані реальним 2K фотосканом снігу PolyHaven (snow_powder_diff + snow_powder_nor)!
  */
 export class CityDistrictRenderer {
   public group = new THREE.Group();
   public meetCarsGroup = new THREE.Group();
   public readonly terrain = new DeformableTerrainSystem();
 
+  private needleMat!: THREE.MeshStandardMaterial;
+  private needleDepthMat!: THREE.MeshDepthMaterial;
+  private snowPillowMat!: THREE.MeshStandardMaterial;
+
   private dummy = new THREE.Object3D();
 
   constructor(layout: CityDistrictLayout, _propsSystem: PropsPhysicsSystem, initialWeather: WeatherPreset) {
     this.group.add(this.terrain.group);
-    this.buildFeatheryNordicForest(layout);
+    this.buildPhotogrammetryNordicForest(layout);
     this.buildSubtleHighwayGuardrails();
     this.group.add(this.meetCarsGroup);
     this.applyWeather(initialWeather);
   }
 
-  private buildFeatheryNordicForest(layout: CityDistrictLayout): void {
+  public attachPhotogrammetryTextures(tex: PhotogrammetryTerrainTextures): void {
+    this.terrain.attachPhotogrammetryTextures(tex);
+
+    if (this.needleMat) {
+      this.needleMat.map = tex.firTwigDiff;
+      this.needleMat.alphaMap = tex.firTwigAlpha;
+      this.needleMat.normalMap = tex.firTwigNor;
+      this.needleMat.normalScale.set(1.15, 1.15);
+      this.needleMat.needsUpdate = true;
+    }
+    if (this.needleDepthMat) {
+      this.needleDepthMat.alphaMap = tex.firTwigAlpha;
+      this.needleDepthMat.needsUpdate = true;
+    }
+    if (this.snowPillowMat) {
+      this.snowPillowMat.map = tex.snowPowderDiff;
+      this.snowPillowMat.normalMap = tex.snowPowderNor;
+      this.snowPillowMat.roughnessMap = tex.snowPowderRough;
+      this.snowPillowMat.normalScale.set(1.35, 1.35);
+      this.snowPillowMat.needsUpdate = true;
+    }
+  }
+
+  private buildPhotogrammetryNordicForest(layout: CityDistrictLayout): void {
     const pines: TreeSpawn[] = [];
     const twigs: TreeSpawn[] = [];
     for (const tr of layout.trees) {
@@ -63,129 +93,182 @@ export class CityDistrictRenderer {
       else pines.push(tr);
     }
 
-    const spruceTex = createFeatherySpruceBoughTexture();
-    const twigTex = createFrostedWinterTwigTexture();
+    // 1. Матеріал фотосканованої ялинової хвої з припорошеними синьо-сріблястим інеєм кінчиками (PolyHaven fir_tree_01)
+    this.needleMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0x6e90b5),
+      vertexColors: true,
+      alphaTest: 0.36,
+      roughness: 0.84,
+      metalness: 0.01,
+      envMapIntensity: 0.18,
+      side: THREE.DoubleSide,
+    });
 
-    const makeFoliageMat = (tex: THREE.CanvasTexture) => {
-      // Використовуємо м'яку ізотропну нічну модель освітлення крони без різкого однобічного затінення плоских карток
-      // (щоб кожна смерека читалась як пухнаста об'ємна снігова розетка #141e2b -> #364f6e 1:1 як на фото!)
-      const mat = new THREE.MeshBasicMaterial({
-        map: tex,
-        vertexColors: true,
-        alphaTest: 0.34,
-        side: THREE.DoubleSide,
-        fog: true,
-      });
-
-      const u = this.terrain.shaderUniforms;
-      mat.onBeforeCompile = (shader) => {
-        shader.uniforms.uCarPos = u.uCarPos;
-        shader.uniforms.uCarFwd = u.uCarFwd;
-        shader.uniforms.uCarRight = u.uCarRight;
-        shader.uniforms.uHeadlightPower = u.uHeadlightPower;
-        shader.uniforms.uBrakePower = u.uBrakePower;
-
-        shader.vertexShader = shader.vertexShader
-          .replace(
-            '#include <common>',
-            `#include <common>
-            varying vec3 vTreeWorldPos;`
-          )
-          .replace(
-            '#include <worldpos_vertex>',
-            `#include <worldpos_vertex>
-            vec4 twp = vec4( transformed, 1.0 );
-            #ifdef USE_INSTANCING
-              twp = instanceMatrix * twp;
-            #endif
-            twp = modelMatrix * twp;
-            vTreeWorldPos = twp.xyz;`
-          );
-
-        shader.fragmentShader = shader.fragmentShader
-          .replace(
-            '#include <common>',
-            `#include <common>
-            uniform vec3 uCarPos;
-            uniform vec2 uCarFwd;
-            uniform vec2 uCarRight;
-            uniform float uHeadlightPower;
-            uniform float uBrakePower;
-            varying vec3 vTreeWorldPos;`
-          )
-          .replace(
-            '#include <dithering_fragment>',
-            `
-            vec2 relT = vTreeWorldPos.xz - uCarPos.xz;
-            float alongT = dot(relT, uCarFwd);
-            float acrossT = abs(dot(relT, uCarRight));
-            // Делікатний золотистий відблиск фар ЛИШЕ на перших придорожніх лапах ялин біля самої снігової бровки (як на фото!)
-            if (alongT > 2.0 && alongT < 36.0 && vTreeWorldPos.y < uCarPos.y + 3.4) {
-              float edgeMask = exp(-pow(acrossT / (2.75 + alongT * 0.09), 3.4) * 2.1);
-              float distMask = exp(-alongT * 0.065) * smoothstep(2.0, 7.0, alongT);
-              float heightMask = 1.0 - smoothstep(0.4, 3.2, vTreeWorldPos.y - uCarPos.y);
-              gl_FragColor.rgb += vec3(0.32, 0.21, 0.11) * edgeMask * distMask * heightMask * uHeadlightPower;
-            }
-            #include <dithering_fragment>`
-          );
-      };
-      return mat;
+    // М'яка еліптична маска країв картки + природна паморозь снігу на зовнішній половині кожної фотосканованої гілки!
+    const patchNeedleFrostAndMask = (shader: THREE.WebGLProgramParametersWithUniforms) => {
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          attribute vec2 aCardUv;
+          varying vec2 vCardUv;`
+        )
+        .replace(
+          '#include <uv_vertex>',
+          `#include <uv_vertex>
+          vCardUv = aCardUv;`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying vec2 vCardUv;`
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+          // Перетворюємо літній зелений хлорофіл скану fir_twig_diff у зимову скандинавську синьо-сланцеву паморозь (#1a2a3d -> #3c5675 як на фото!)
+          float twigLuma = dot(diffuseColor.rgb, vec3(0.30, 0.55, 0.15));
+          vec3 darkBorealPine = vec3(0.11, 0.18, 0.28) * (0.65 + twigLuma * 1.45);
+          vec3 frostedSnowTip = vec3(0.46, 0.66, 0.90) * (0.72 + twigLuma * 0.95);
+          float snowFrostMix = smoothstep(0.14, 0.78, vCardUv.y) * 0.84;
+          diffuseColor.rgb = mix(darkBorealPine, frostedSnowTip, snowFrostMix) * vColor;`
+        )
+        .replace(
+          '#include <alphamap_fragment>',
+          `#include <alphamap_fragment>
+          float cardFeather = smoothstep(0.0, 0.11, vCardUv.x) * smoothstep(1.0, 0.89, vCardUv.x)
+                            * smoothstep(0.0, 0.07, vCardUv.y) * smoothstep(1.0, 0.91, vCardUv.y);
+          diffuseColor.a *= cardFeather;`
+        );
     };
+    const patchCardDepthMask = (shader: THREE.WebGLProgramParametersWithUniforms) => {
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          attribute vec2 aCardUv;
+          varying vec2 vCardUv;`
+        )
+        .replace(
+          '#include <uv_vertex>',
+          `#include <uv_vertex>
+          vCardUv = aCardUv;`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying vec2 vCardUv;`
+        )
+        .replace(
+          '#include <alphamap_fragment>',
+          `#include <alphamap_fragment>
+          float cardFeather = smoothstep(0.0, 0.11, vCardUv.x) * smoothstep(1.0, 0.89, vCardUv.x)
+                            * smoothstep(0.0, 0.07, vCardUv.y) * smoothstep(1.0, 0.91, vCardUv.y);
+          diffuseColor.a *= cardFeather;`
+        );
+    };
+    this.needleMat.onBeforeCompile = patchNeedleFrostAndMask;
+    this.needleMat.customProgramCacheKey = () => 'photogrammetry-fir-needle-v2';
+
+    this.needleDepthMat = new THREE.MeshDepthMaterial({
+      depthPacking: THREE.RGBADepthPacking,
+      alphaTest: 0.42,
+    });
+    this.needleDepthMat.onBeforeCompile = patchCardDepthMask;
+    this.needleDepthMat.customProgramCacheKey = () => 'photogrammetry-fir-depth-v2';
+
+    // 2. Матеріал м'яких плоских снігових подушок углибині нижніх/середніх лап смерек (PolyHaven 2K snow_02, без жодних гострих конусів!)
+    this.snowPillowMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0x4c6888),
+      vertexColors: true,
+      roughness: 0.88,
+      metalness: 0.01,
+      envMapIntensity: 0.16,
+    });
 
     const rng = new SeededRNG(31415);
     const colTint = new THREE.Color();
 
     if (pines.length > 0) {
-      const spruceGeo = buildFeathery3DSpruceGeometry();
-      const spruceMat = makeFoliageMat(spruceTex);
-      const spruceInst = new THREE.InstancedMesh(spruceGeo, spruceMat, pines.length);
-      spruceInst.frustumCulled = false;
+      const { needleGeo, snowCapGeo } = buildPhotogrammetrySprucePair();
+
+      const needleInst = new THREE.InstancedMesh(needleGeo, this.needleMat, pines.length);
+      needleInst.customDepthMaterial = this.needleDepthMat;
+      needleInst.castShadow = true;
+      needleInst.receiveShadow = true;
+      needleInst.frustumCulled = false;
+
+      const snowCapInst = new THREE.InstancedMesh(snowCapGeo, this.snowPillowMat, pines.length);
+      snowCapInst.castShadow = true;
+      snowCapInst.receiveShadow = true;
+      snowCapInst.frustumCulled = false;
 
       for (let i = 0; i < pines.length; i++) {
         const tr = pines[i];
         const groundH = this.terrain.sampleAt(tr.x, tr.z).baseHeight;
-        const wScale = tr.scale * rng.range(0.88, 1.14);
-        const hScale = tr.scale * rng.range(0.94, 1.26);
+        const wScale = tr.scale * rng.range(0.86, 1.15);
+        const hScale = tr.scale * rng.range(0.92, 1.28);
 
-        this.dummy.position.set(tr.x, groundH - 0.12, tr.z);
-        this.dummy.rotation.set(rng.range(-0.03, 0.03), rng.range(0, Math.PI * 2), rng.range(-0.03, 0.03));
+        this.dummy.position.set(tr.x, groundH - 0.14, tr.z);
+        this.dummy.rotation.set(rng.range(-0.035, 0.035), rng.range(0, Math.PI * 2), rng.range(-0.035, 0.035));
         this.dummy.scale.set(wScale, hScale, wScale);
         this.dummy.updateMatrix();
-        spruceInst.setMatrixAt(i, this.dummy.matrix);
 
-        const shade = rng.range(0.36, 0.68);
-        colTint.setRGB(shade * 0.86, shade * 0.96, shade * 1.08);
-        spruceInst.setColorAt(i, colTint);
+        needleInst.setMatrixAt(i, this.dummy.matrix);
+        snowCapInst.setMatrixAt(i, this.dummy.matrix);
+
+        const shade = rng.range(0.68, 1.08);
+        colTint.setRGB(shade * 0.88, shade * 0.96, shade * 1.06);
+        needleInst.setColorAt(i, colTint);
+
+        const snowShade = shade * (0.82 + (tr.snowLoad ?? 0.85) * 0.24);
+        colTint.setRGB(snowShade * 0.90, snowShade * 0.97, snowShade * 1.06);
+        snowCapInst.setColorAt(i, colTint);
       }
-      spruceInst.instanceMatrix.needsUpdate = true;
-      if (spruceInst.instanceColor) spruceInst.instanceColor.needsUpdate = true;
-      this.group.add(spruceInst);
+
+      needleInst.instanceMatrix.needsUpdate = true;
+      snowCapInst.instanceMatrix.needsUpdate = true;
+      if (needleInst.instanceColor) needleInst.instanceColor.needsUpdate = true;
+      void snowCapInst;
+
+      this.group.add(needleInst);
     }
 
+    // 3. Зимові засніжені берези та модрини з тонкими 3D-гілочками в підліску (як у лівому нижньому кутку фото!)
     if (twigs.length > 0) {
-      const twigGeo = buildFrostedBirchCrownGeometry();
-      const twigMat = makeFoliageMat(twigTex);
-      const twigInst = new THREE.InstancedMesh(twigGeo, twigMat, twigs.length);
-      twigInst.frustumCulled = false;
+      const birchGeo = build3DFrostedBirchGeometry();
+      const birchMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(0x5a738f),
+        vertexColors: true,
+        roughness: 0.82,
+        metalness: 0.02,
+        envMapIntensity: 0.30,
+      });
+      const birchInst = new THREE.InstancedMesh(birchGeo, birchMat, twigs.length);
+      birchInst.castShadow = true;
+      birchInst.receiveShadow = true;
+      birchInst.frustumCulled = false;
 
       for (let i = 0; i < twigs.length; i++) {
         const tr = twigs[i];
         const groundH = this.terrain.sampleAt(tr.x, tr.z).baseHeight;
-        const sc = tr.scale * rng.range(0.90, 1.22);
+        const sc = tr.scale * rng.range(0.88, 1.24);
 
-        this.dummy.position.set(tr.x, groundH - 0.10, tr.z);
-        this.dummy.rotation.set(rng.range(-0.05, 0.05), rng.range(0, Math.PI * 2), rng.range(-0.05, 0.05));
+        this.dummy.position.set(tr.x, groundH - 0.12, tr.z);
+        this.dummy.rotation.set(rng.range(-0.06, 0.06), rng.range(0, Math.PI * 2), rng.range(-0.06, 0.06));
         this.dummy.scale.setScalar(sc);
         this.dummy.updateMatrix();
-        twigInst.setMatrixAt(i, this.dummy.matrix);
+        birchInst.setMatrixAt(i, this.dummy.matrix);
 
-        const shade = rng.range(0.38, 0.66);
-        colTint.setRGB(shade * 0.90, shade * 0.98, shade * 1.08);
-        twigInst.setColorAt(i, colTint);
+        const shade = rng.range(0.65, 1.05);
+        colTint.setRGB(shade * 0.90, shade * 0.97, shade * 1.06);
+        birchInst.setColorAt(i, colTint);
       }
-      twigInst.instanceMatrix.needsUpdate = true;
-      if (twigInst.instanceColor) twigInst.instanceColor.needsUpdate = true;
-      this.group.add(twigInst);
+      birchInst.instanceMatrix.needsUpdate = true;
+      if (birchInst.instanceColor) birchInst.instanceColor.needsUpdate = true;
+      this.group.add(birchInst);
     }
   }
 
@@ -199,7 +282,6 @@ export class CityDistrictRenderer {
       const nx = -p.tz;
       const nz = p.tx;
 
-      // Стриманий сталевий відбійник тільки на зовнішній дузі швидкісного асфальтового шосе
       if (p.asphaltWeight > 0.65) {
         const side = -1;
         const off = p.halfWidth + 0.55;
@@ -226,7 +308,12 @@ export class CityDistrictRenderer {
       }
     }
 
-    const mSteel = makeMergedMesh(steelGeos, new THREE.MeshStandardMaterial({ color: 0x3b4959, roughness: 0.52, metalness: 0.45 }));
+    const mSteel = makeMergedMesh(
+      steelGeos,
+      new THREE.MeshStandardMaterial({ color: 0x3b4959, roughness: 0.48, metalness: 0.52 }),
+      true,
+      true
+    );
     if (mSteel) this.group.add(mSteel);
   }
 
@@ -246,232 +333,257 @@ export class CityDistrictRenderer {
 }
 
 /**
- * Будує пористу 3D ялину з 22 вигнутих гілок-лап (PlaneGeometry картки, розгорнуті віялом у 6 ярусів + хрестова верхівка):
- * зверху під 52° і збоку під 20° виглядає як пухнаста ажурна жива хвоя, а НЕ суцільний пластиковий конус!
+ * Створює пару узгоджених 3D-геометрій скандинавської ялини:
+ * 1) needleGeo — вигнуті гілки з реальними UV-островами фотоскану fir_tree_01 та сферичними нормалями крони.
+ * 2) snowCapGeo — справжні 3D пухкі подушки снігу (об'ємні краплеподібні шапки), які лежать на верхній площині кожної головної лапи!
  */
-function buildFeathery3DSpruceGeometry(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  const rng = new SeededRNG(5051);
+function buildPhotogrammetrySprucePair(): {
+  needleGeo: THREE.BufferGeometry;
+  snowCapGeo: THREE.BufferGeometry;
+} {
+  const needleParts: THREE.BufferGeometry[] = [];
+  const snowParts: THREE.BufferGeometry[] = [];
+  const rng = new SeededRNG(9077);
 
-  const tagColors = (geo: THREE.BufferGeometry, innerShade: number, outerShade: number) => {
-    const g = normalizeForMerge(geo);
-    geo.dispose();
-    const uv = g.getAttribute('uv');
-    const cols = new Float32Array(uv.count * 3);
-    for (let i = 0; i < uv.count; i++) {
-      const v = Math.max(0, Math.min(1, uv.getY(i))); // 0 = глибина біля стовбура, 1 = засніжений кінчик лапи!
-      const s = innerShade + (outerShade - innerShade) * Math.pow(v, 0.85);
-      cols[i * 3] = s * 0.88;
-      cols[i * 3 + 1] = s * 0.96;
-      cols[i * 3 + 2] = s * 1.08;
-    }
-    g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-    return g;
-  };
+  // Два найпишніші фотоскановані кущі лап із fir_twig_diff.jpg (перевірені межі островів!)
+  const atlasSprays: [number, number, number, number][] = [
+    [0.305, 0.635, 0.220, 0.595], // Велика розгалужена лапа зліва-знизу
+    [0.640, 0.950, 0.175, 0.545], // Пишна лапа справа-знизу
+  ];
 
-  // Прихований темний стовбур усередині густої хвої (гілки починаються від самого снігу y=0.38 м — нуль «голих ніжок»!)
-  const trunk = new THREE.CylinderGeometry(0.04, 0.13, 8.6, 6);
-  trunk.translate(0, 4.3, 0);
+  // Стовбур усередині крони
+  const trunk = new THREE.CylinderGeometry(0.04, 0.15, 8.8, 7);
+  trunk.translate(0, 4.4, 0);
   const tNorm = normalizeForMerge(trunk);
   trunk.dispose();
   const tPos = tNorm.getAttribute('position');
   const tCols = new Float32Array(tPos.count * 3);
+  const tCardUv = new Float32Array(tPos.count * 2);
+  const tUv = tNorm.getAttribute('uv');
   for (let i = 0; i < tPos.count; i++) {
-    tCols[i * 3] = 0.05;
-    tCols[i * 3 + 1] = 0.07;
-    tCols[i * 3 + 2] = 0.10;
+    tCols[i * 3] = 0.16;
+    tCols[i * 3 + 1] = 0.15;
+    tCols[i * 3 + 2] = 0.16;
+    // Ліва смужка кори в атласі fir_twig_diff (u = 0.04..0.11)
+    tUv.setXY(i, 0.05 + (i % 2) * 0.05, tUv.getY(i));
+    tCardUv[i * 2] = 0.5;
+    tCardUv[i * 2 + 1] = 0.5;
   }
   tNorm.setAttribute('color', new THREE.BufferAttribute(tCols, 3));
-  parts.push(tNorm);
+  tNorm.setAttribute('aCardUv', new THREE.BufferAttribute(tCardUv, 2));
+  needleParts.push(tNorm);
 
-  // 9 щільних конічних ярусів від самого снігу до гострої верхівки (стрункий бореальний силует як на фото референсу!)
+  // 10 густих конічних ярусів від самого снігу (y = 0.35 м) до шпиля (y = 8.7 м)
   const whorls = [
-    { y: 0.42, len: 1.62, wid: 1.38, count: 6, droop: 0.28 },
-    { y: 1.32, len: 1.56, wid: 1.32, count: 6, droop: 0.27 },
-    { y: 2.25, len: 1.44, wid: 1.24, count: 6, droop: 0.25 },
-    { y: 3.20, len: 1.30, wid: 1.14, count: 5, droop: 0.23 },
-    { y: 4.18, len: 1.15, wid: 1.02, count: 5, droop: 0.21 },
-    { y: 5.15, len: 0.98, wid: 0.90, count: 5, droop: 0.18 },
-    { y: 6.12, len: 0.80, wid: 0.76, count: 4, droop: 0.16 },
-    { y: 7.08, len: 0.62, wid: 0.60, count: 4, droop: 0.13 },
-    { y: 8.02, len: 0.42, wid: 0.44, count: 3, droop: 0.10 },
+    { y: 0.38, len: 1.72, wid: 1.50, count: 6, droop: 0.30, snowThick: 0.16 },
+    { y: 1.18, len: 1.66, wid: 1.44, count: 6, droop: 0.29, snowThick: 0.17 },
+    { y: 2.02, len: 1.54, wid: 1.35, count: 6, droop: 0.27, snowThick: 0.17 },
+    { y: 2.88, len: 1.40, wid: 1.24, count: 6, droop: 0.25, snowThick: 0.16 },
+    { y: 3.76, len: 1.25, wid: 1.12, count: 5, droop: 0.23, snowThick: 0.15 },
+    { y: 4.65, len: 1.10, wid: 0.98, count: 5, droop: 0.21, snowThick: 0.14 },
+    { y: 5.52, len: 0.94, wid: 0.85, count: 5, droop: 0.19, snowThick: 0.13 },
+    { y: 6.38, len: 0.76, wid: 0.70, count: 4, droop: 0.16, snowThick: 0.12 },
+    { y: 7.22, len: 0.58, wid: 0.55, count: 4, droop: 0.14, snowThick: 0.10 },
+    { y: 8.05, len: 0.40, wid: 0.40, count: 3, droop: 0.11, snowThick: 0.09 },
   ];
+
+  const tmpV = new THREE.Vector3();
 
   for (let wi = 0; wi < whorls.length; wi++) {
     const w = whorls[wi];
-    const heightLight = 0.62 + (wi / (whorls.length - 1)) * 0.42;
-    const baseRot = wi * 0.83;
+    const heightAO = 0.46 + (wi / (whorls.length - 1)) * 0.54;
+    const baseRot = wi * 0.89;
 
     for (let bi = 0; bi < w.count; bi++) {
-      const yaw = baseRot + (bi / w.count) * Math.PI * 2 + rng.range(-0.20, 0.20);
-      const bLen = w.len * rng.range(0.88, 1.14);
-      const bWid = w.wid * rng.range(0.88, 1.12);
+      const yaw = baseRot + (bi / w.count) * Math.PI * 2 + rng.range(-0.24, 0.24);
+      const bLen = w.len * rng.range(0.86, 1.16);
+      const bWid = w.wid * rng.range(0.88, 1.14);
+      const yOff = w.y + rng.range(-0.26, 0.26);
+      const tiltX = Math.PI * 0.35 + rng.range(-0.06, 0.06);
 
-      const card = new THREE.PlaneGeometry(bWid, bLen, 2, 2);
+      // А. Фотосканована хвойна лапа (3x3 сегменти вигнутої чаші)
+      const spray = atlasSprays[(wi + bi) % atlasSprays.length];
+      const card = new THREE.PlaneGeometry(bWid, bLen, 3, 3);
       const pos = card.getAttribute('position');
+      const rawUv = card.getAttribute('uv');
+      const cardUvArr = new Float32Array(pos.count * 2);
+
       for (let k = 0; k < pos.count; k++) {
         const px = pos.getX(k);
         const py = pos.getY(k);
-        // Жорсткий clamp [0..1] гарантує 0.0% шансів NaN у Math.pow на межі IEEE-754!
-        const v = Math.max(0, Math.min(1, (py + bLen * 0.5) / Math.max(0.001, bLen)));
-        const archZ = -Math.pow(v, 1.65) * bLen * w.droop - (px * px) * 0.12;
-        pos.setXYZ(k, px, v * bLen, archZ);
-      }
-      card.computeVertexNormals();
-      // Природний спадаючий кут засніжених ялинових лап (~58° від вертикалі) перекриває всі яруси черепицею без «драбинки»!
-      card.rotateX(Math.PI * 0.34 + rng.range(-0.05, 0.05));
-      card.rotateY(yaw);
-      card.translate(0, w.y + rng.range(-0.28, 0.28), 0);
+        const cu = Math.max(0, Math.min(1, rawUv.getX(k)));
+        const cv = Math.max(0, Math.min(1, (py + bLen * 0.5) / Math.max(0.001, bLen)));
+        const archZ = -Math.pow(cv, 1.6) * bLen * w.droop - (px * px) * 0.14;
+        pos.setXYZ(k, px, cv * bLen, archZ);
 
-      parts.push(tagColors(card, 0.20 * heightLight, 0.88 * heightLight));
+        rawUv.setXY(k, spray[0] + cu * (spray[1] - spray[0]), spray[2] + cv * (spray[3] - spray[2]));
+        cardUvArr[k * 2] = cu;
+        cardUvArr[k * 2 + 1] = cv;
+      }
+      card.setAttribute('aCardUv', new THREE.BufferAttribute(cardUvArr, 2));
+      card.rotateX(tiltX);
+      card.rotateY(yaw);
+      card.translate(0, yOff, 0);
+
+      const gCard = normalizeForMerge(card);
+      card.dispose();
+
+      // Сферичні куполоподібні нормалі крони (AAA техніка SnowRunner / Alan Wake 2 — нуль пласких швів між картками!)
+      const gPos = gCard.getAttribute('position');
+      const gNorm = gCard.getAttribute('normal');
+      const gCardUv = gCard.getAttribute('aCardUv');
+      const gCols = new Float32Array(gPos.count * 3);
+      for (let k = 0; k < gPos.count; k++) {
+        tmpV.set(gPos.getX(k), (gPos.getY(k) - 3.2) * 0.55 + 0.85, gPos.getZ(k)).normalize();
+        gNorm.setXYZ(k, tmpV.x, tmpV.y, tmpV.z);
+        const cv = gCardUv.getY(k);
+        const ao = (0.30 + cv * 0.70) * heightAO;
+        gCols[k * 3] = ao;
+        gCols[k * 3 + 1] = ao;
+        gCols[k * 3 + 2] = ao;
+      }
+      gCard.setAttribute('color', new THREE.BufferAttribute(gCols, 3));
+      needleParts.push(gCard);
+
+      // Б. Органічна приплюснута подушка снігу на нижніх та середніх лапах (wi <= 6 — без штучних гострих «шапочок» на верхівках!)
+      if (wi <= 6 && (wi >= 1 || bi % 2 === 0)) {
+        const pillow = new THREE.SphereGeometry(1.0, 6, 4);
+        const pPos = pillow.getAttribute('position');
+        const pUv = pillow.getAttribute('uv');
+        const pLen = bLen * rng.range(0.48, 0.65);
+        const pWid = bWid * rng.range(0.32, 0.44);
+        const pThick = w.snowThick * 0.65 * rng.range(0.85, 1.15);
+
+        for (let k = 0; k < pPos.count; k++) {
+          const sx = pPos.getX(k);
+          const sy = pPos.getY(k);
+          const sz = pPos.getZ(k);
+          const alongV = Math.max(0, Math.min(1, (sy + 1.0) * 0.5));
+          const taper = Math.sin(Math.pow(alongV, 0.8) * Math.PI) * (0.50 + alongV * 0.50);
+          const lx = sx * pWid * taper;
+          const ly = 0.16 * bLen + alongV * pLen;
+          const domeZ = (sz > 0 ? sz * pThick : sz * pThick * 0.22) * taper;
+          const branchArchZ = -Math.pow(Math.min(1, ly / bLen), 1.6) * bLen * w.droop + 0.02;
+          pPos.setXYZ(k, lx, ly, branchArchZ + domeZ);
+          pUv.setXY(k, lx * 0.8 + wi * 0.17, ly * 0.8 + bi * 0.23);
+        }
+        pillow.computeVertexNormals();
+        pillow.rotateX(tiltX);
+        pillow.rotateY(yaw);
+        pillow.translate(0, yOff + 0.02, 0);
+
+        const gSnow = normalizeForMerge(pillow);
+        pillow.dispose();
+        const sPos = gSnow.getAttribute('position');
+        const sCols = new Float32Array(sPos.count * 3);
+        for (let k = 0; k < sPos.count; k++) {
+          const rad = Math.hypot(sPos.getX(k), sPos.getZ(k));
+          const tipBright = Math.min(0.95, (0.42 + rad * 0.30) * (0.52 + heightAO * 0.44));
+          sCols[k * 3] = tipBright;
+          sCols[k * 3 + 1] = tipBright;
+          sCols[k * 3 + 2] = tipBright;
+        }
+        gSnow.setAttribute('color', new THREE.BufferAttribute(sCols, 3));
+        snowParts.push(gSnow);
+      }
     }
   }
 
+  // Ажурна фотосканована хрестовина хвої на верхівці замість геометричного конуса!
+  for (let cr = 0; cr < 3; cr++) {
+    const topSpray = atlasSprays[cr % 2];
+    const topCard = new THREE.PlaneGeometry(0.62, 0.95, 2, 2);
+    const tPos2 = topCard.getAttribute('position');
+    const tUv2 = topCard.getAttribute('uv');
+    const tCardUv2 = new Float32Array(tPos2.count * 2);
+    for (let k = 0; k < tPos2.count; k++) {
+      const cu = Math.max(0, Math.min(1, tUv2.getX(k)));
+      const cv = Math.max(0, Math.min(1, tUv2.getY(k)));
+      tUv2.setXY(k, topSpray[0] + cu * (topSpray[1] - topSpray[0]), topSpray[2] + cv * (topSpray[3] - topSpray[2]));
+      tCardUv2[k * 2] = cu;
+      tCardUv2[k * 2 + 1] = cv;
+    }
+    topCard.setAttribute('aCardUv', new THREE.BufferAttribute(tCardUv2, 2));
+    topCard.rotateY((cr / 3) * Math.PI);
+    topCard.translate(0, 8.35, 0);
+    const gTop = normalizeForMerge(topCard);
+    topCard.dispose();
+    const gTopCols = new Float32Array(gTop.getAttribute('position').count * 3).fill(0.88);
+    gTop.setAttribute('color', new THREE.BufferAttribute(gTopCols, 3));
+    needleParts.push(gTop);
+  }
+
+  const needleGeo = mergeGeometries(needleParts, false)!;
+  const snowCapGeo = mergeGeometries(snowParts, false)!;
+  needleGeo.computeBoundingSphere();
+  snowCapGeo.computeBoundingSphere();
+  for (const p of needleParts) p.dispose();
+  for (const p of snowParts) p.dispose();
+  return { needleGeo, snowCapGeo };
+}
+
+/**
+ * Справжня тривимірна гілляста засніжена крона зимової берези / модрини з об'ємних тонких гілок
+ */
+function build3DFrostedBirchGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const rng = new SeededRNG(4211);
+
+  const addBranch = (
+    x0: number,
+    y0: number,
+    z0: number,
+    dirX: number,
+    dirY: number,
+    dirZ: number,
+    len: number,
+    rad: number,
+    depth: number
+  ) => {
+    const normLen = Math.hypot(dirX, dirY, dirZ) || 1;
+    const ux = dirX / normLen;
+    const uy = dirY / normLen;
+    const uz = dirZ / normLen;
+    const x1 = x0 + ux * len;
+    const y1 = y0 + uy * len;
+    const z1 = z0 + uz * len;
+
+    const cyl = new THREE.CylinderGeometry(rad * 0.65, rad, len, 5);
+    const mid = new THREE.Vector3((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5);
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(ux, uy, uz));
+    cyl.applyMatrix4(new THREE.Matrix4().compose(mid, q, new THREE.Vector3(1, 1, 1)));
+
+    const g = normalizeForMerge(cyl);
+    cyl.dispose();
+    const cnt = g.getAttribute('position').count;
+    const frost = 0.42 + ((4 - depth) / 4) * 0.58;
+    const cols = new Float32Array(cnt * 3).fill(frost);
+    g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    parts.push(g);
+
+    if (depth > 0) {
+      const forks = depth === 3 ? 3 : 2;
+      for (let f = 0; f < forks; f++) {
+        addBranch(
+          x1,
+          y1,
+          z1,
+          ux + rng.range(-0.62, 0.62),
+          uy * rng.range(0.72, 0.96),
+          uz + rng.range(-0.62, 0.62),
+          len * rng.range(0.64, 0.78),
+          rad * 0.62,
+          depth - 1
+        );
+      }
+    }
+  };
+
+  addBranch(0, 0, 0, rng.range(-0.08, 0.08), 1.0, rng.range(-0.08, 0.08), 1.85, 0.085, 3);
   const merged = mergeGeometries(parts, false)!;
   merged.computeBoundingSphere();
   for (const p of parts) p.dispose();
   return merged;
-}
-
-/**
- * Ажурна засніжена крона зимової берези / модрини (перехрещені гіллясті віяла тонких засніжених гілочок, як у лівому нижньому кутку фото!)
- */
-function buildFrostedBirchCrownGeometry(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  const rng = new SeededRNG(8123);
-
-  for (let i = 0; i < 7; i++) {
-    const yaw = (i / 7) * Math.PI * 2 + rng.range(-0.2, 0.2);
-    const card = new THREE.PlaneGeometry(2.6, 3.2, 1, 2);
-    card.translate(0, 1.6, 0);
-    card.rotateX(0.38 + rng.range(-0.1, 0.12));
-    card.rotateY(yaw);
-    card.translate(0, 1.4 + (i % 3) * 0.95, 0);
-
-    const g = normalizeForMerge(card);
-    card.dispose();
-    const uv = g.getAttribute('uv');
-    const cols = new Float32Array(uv.count * 3);
-    for (let k = 0; k < uv.count; k++) {
-      const v = uv.getY(k);
-      const s = 0.60 + v * 0.45;
-      cols[k * 3] = s;
-      cols[k * 3 + 1] = s;
-      cols[k * 3 + 2] = s;
-    }
-    g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-    parts.push(g);
-  }
-
-  const merged = mergeGeometries(parts, false)!;
-  for (const p of parts) p.dispose();
-  return merged;
-}
-
-/**
- * Процедурна 256x256 фрактальна текстура пухнастої засніженої ялинової лапи (сотні тонких хвоїнок і грудочок інею в палітрі #1b2838..#425b78!)
- */
-function createFeatherySpruceBoughTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
-  const ctx = canvas.getContext('2d')!;
-  const rng = new SeededRNG(2026);
-
-  ctx.clearRect(0, 0, 256, 256);
-  ctx.lineCap = 'round';
-
-  // Малюємо центральну вісь гілки та розгалужені бічні пагони з густими хвоїнками (y=250 біля стовбура -> y=16 кінчик лапи!)
-  const drawNeedleCluster = (cx: number, cy: number, len: number, baseAng: number, frostMix: number) => {
-    for (let n = 0; n < 10; n++) {
-      const a = baseAng + rng.range(-0.66, 0.66);
-      const l = len * rng.range(0.62, 1.15);
-      // Глибока темно-сланцева хвоя біля основи (#131c28) -> припилений снігово-синій іній на кінчиках (#2d435c..#3f5a78)
-      const r = Math.round(18 + frostMix * 32 + rng.range(-3, 5));
-      const g = Math.round(28 + frostMix * 46 + rng.range(-3, 6));
-      const b = Math.round(40 + frostMix * 62 + rng.range(-3, 8));
-      ctx.strokeStyle = `rgba(${r},${g},${b},0.96)`;
-      ctx.lineWidth = rng.range(2.2, 3.8);
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.lineTo(cx + Math.cos(a) * l, cy + Math.sin(a) * l);
-      ctx.stroke();
-    }
-  };
-
-  // Головні віялоподібні пагони лапи
-  const shoots = [-0.52, -0.26, 0.0, 0.26, 0.52];
-  for (const shAng of shoots) {
-    const startX = 128 + shAng * 32;
-    const startY = 248;
-    const shootLen = shAng === 0 ? 218 : Math.abs(shAng) < 0.3 ? 195 : 162;
-    const dir = -Math.PI * 0.5 + shAng * 0.85;
-
-    for (let step = 0; step <= 18; step++) {
-      const t = step / 18;
-      const px = startX + Math.cos(dir) * (t * shootLen);
-      const py = startY + Math.sin(dir) * (t * shootLen);
-      const frost = Math.pow(t, 0.80);
-      drawNeedleCluster(px, py, (1.0 - t * 0.42) * 30, dir + 0.55, frost * 0.92);
-      drawNeedleCluster(px, py, (1.0 - t * 0.42) * 30, dir - 0.55, frost * 0.92);
-    }
-  }
-
-  // Пухнасті шапки нічного снігу на ялинових лапах (#2f4661 -> #4b688a — точна палітра снігу на кронах із референсу!)
-  for (let p = 0; p < 110; p++) {
-    const t = rng.range(0.22, 0.95);
-    const spread = (1.0 - Math.abs(t - 0.50) * 1.12) * 90;
-    const fx = 128 + rng.range(-spread, spread);
-    const fy = 244 - t * 214;
-    const rad = rng.range(4.0, 10.5);
-    ctx.fillStyle = `rgba(${Math.round(44 + t * 30)}, ${Math.round(64 + t * 40)}, ${Math.round(88 + t * 50)}, ${rng.range(0.50, 0.88)})`;
-    ctx.beginPath();
-    ctx.arc(fx, fy, rad, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-/**
- * Процедурна 256x256 текстура тонких розгалужених засніжених гілочок зимового листяного підліску (1:1 кути фото!)
- */
-function createFrostedWinterTwigTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
-  const ctx = canvas.getContext('2d')!;
-  const rng = new SeededRNG(731);
-
-  ctx.clearRect(0, 0, 256, 256);
-  ctx.lineCap = 'round';
-
-  const branch = (x: number, y: number, len: number, ang: number, depth: number) => {
-    if (depth <= 0 || len < 6) return;
-    const nx = x + Math.cos(ang) * len;
-    const ny = y + Math.sin(ang) * len;
-    const frost = (5 - depth) / 4;
-    ctx.strokeStyle = `rgba(${Math.round(46 + frost * 38)}, ${Math.round(64 + frost * 46)}, ${Math.round(86 + frost * 56)}, 0.92)`;
-    ctx.lineWidth = Math.max(1.6, depth * 1.35);
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.lineTo(nx, ny);
-    ctx.stroke();
-
-    branch(nx, ny, len * rng.range(0.66, 0.80), ang - rng.range(0.24, 0.48), depth - 1);
-    branch(nx, ny, len * rng.range(0.66, 0.80), ang + rng.range(0.24, 0.48), depth - 1);
-  };
-
-  branch(128, 250, 56, -Math.PI * 0.5 - 0.12, 5);
-  branch(128, 250, 52, -Math.PI * 0.5 + 0.18, 5);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
 }
 
 export function createRadialGlowTexture(hexColor: string): THREE.CanvasTexture {

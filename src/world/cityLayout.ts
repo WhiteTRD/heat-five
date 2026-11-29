@@ -259,19 +259,19 @@ export function createTestDistrictLayout(): CityDistrictLayout {
     }
   }
 
-  // 2. БЕЗКРАЄ ГУСТЕ МОРЕ СКАНДИНАВСЬКОЇ ТАЙГИ ПО ВСІЙ ПЛОЩІ 300x300 М (~3850 дерев в 2 інстанс-викликах!)
+  // 2. БЕЗКРАЄ ГУСТЕ МОРЕ СКАНДИНАВСЬКОЇ ТАЙГИ ПО ВСІЙ ПЛОЩІ 300x300 М (~5800 дерев без прогалин!)
   let attempts = 0;
-  while (trees.length < 3850 && attempts < 18000) {
+  while (trees.length < 5800 && attempts < 28000) {
     attempts++;
     const tx = rng.range(-halfExtent + 3, halfExtent - 3);
     const tz = rng.range(-halfExtent + 3, halfExtent - 3);
 
-    if (isTooCloseToRoad(tx, tz, sampledLoop, 7.8)) continue;
+    if (isTooCloseToRoad(tx, tz, sampledLoop, 7.2)) continue;
 
     let tooCloseTree = false;
-    for (let k = Math.max(0, trees.length - 140); k < trees.length; k++) {
+    for (let k = Math.max(0, trees.length - 160); k < trees.length; k++) {
       const ex = trees[k];
-      if ((tx - ex.x) * (tx - ex.x) + (tz - ex.z) * (tz - ex.z) < 5.2) {
+      if ((tx - ex.x) * (tx - ex.x) + (tz - ex.z) * (tz - ex.z) < 3.4) {
         tooCloseTree = true;
         break;
       }
@@ -281,11 +281,11 @@ export function createTestDistrictLayout(): CityDistrictLayout {
     trees.push({
       x: tx,
       z: tz,
-      kind: rng.next() < 0.14 ? 'willow' : 'pine',
-      scale: rng.range(0.88, 1.44),
+      kind: rng.next() < 0.13 ? 'willow' : 'pine',
+      scale: rng.range(0.92, 1.52),
       tintHex: 0x1d2d3f,
       colliderRadius: 0.38,
-      snowLoad: rng.range(0.70, 1.0),
+      snowLoad: rng.range(0.75, 1.0),
     });
   }
 

@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 
 import { ProceduralSoundEngine } from './audio/soundEngine';
@@ -14,6 +15,7 @@ import { buildProceduralNightEnvMap } from './rendering/asphaltShader';
 import { TactileCameraRig } from './rendering/cameraRig';
 import { HeroCarRenderer } from './rendering/carMesh';
 import { CityDistrictRenderer } from './rendering/cityRenderer';
+import { loadPhotogrammetryBundle } from './rendering/pbrAssets';
 import { createStyleGradePass } from './rendering/pixelPostProcess';
 import { StyleLabStage } from './rendering/styleLabStage';
 import { GameHud } from './ui/hud';
@@ -44,10 +46,10 @@ function getEffectiveViewport(): { w: number; h: number } {
   return { w: rawW, h: rawH };
 }
 
-// 1. Рендерер Three.js із м'якими тінями PCFSoftShadowMap та 4x MSAA
-const targetDpr = isMobileGPU ? Math.min(window.devicePixelRatio, 1.35) : Math.min(window.devicePixelRatio, 1.5);
+// 1. Рендерер Three.js із чесними косими тінями PCFSoftShadowMap 2048x2048 від фар SpotLight!
+const targetDpr = isMobileGPU ? Math.min(window.devicePixelRatio, 1.35) : Math.min(window.devicePixelRatio, 1.65);
 const renderer = new THREE.WebGLRenderer({
-  antialias: true,
+  antialias: false,
   powerPreference: 'high-performance',
   stencil: false,
 });
@@ -56,7 +58,8 @@ const initVp = getEffectiveViewport();
 renderer.setSize(initVp.w, initVp.h);
 renderer.toneMapping = THREE.AgXToneMapping;
 renderer.toneMappingExposure = ART_STYLE_PRESETS[activeArtStyle].exposure;
-renderer.shadowMap.enabled = false;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 appEl.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
@@ -87,12 +90,8 @@ const moonLight = new THREE.DirectionalLight(
   ART_STYLE_PRESETS[activeArtStyle].keyLightIntensity
 );
 moonLight.position.set(-28, 42, 24);
-moonLight.castShadow = true;
-moonLight.shadow.mapSize.set(isMobileGPU ? 1024 : 2048, isMobileGPU ? 1024 : 2048);
-moonLight.shadow.bias = -0.0004;
-moonLight.shadow.normalBias = 0.025;
-moonLight.shadow.camera.near = 6;
-moonLight.shadow.camera.far = 160;
+// У нічному похмурому лісі різкі тіні кидають ЛИШЕ фари авто (SpotLight 2048x2048), а небо дає м'яке розсіяне сяйво!
+moonLight.castShadow = false;
 scene.add(moonLight);
 scene.add(moonLight.target);
 
@@ -115,20 +114,26 @@ scene.add(styleLabStage.group);
 const cameraRig = new TactileCameraRig(initVp.w / initVp.h);
 const sound = new ProceduralSoundEngine();
 
-// 3. Пост-обробка у повному 16-бітному HDR (HalfFloatType зберігає яскраве вершкове світло фар > 1.0 до AgXToneMapping!)
-const msaaTarget = new THREE.WebGLRenderTarget(
-  Math.max(1, Math.floor(initVp.w * targetDpr)),
-  Math.max(1, Math.floor(initVp.h * targetDpr)),
-  {
-    type: THREE.HalfFloatType,
-    format: THREE.RGBAFormat,
-    samples: isMobileGPU ? 0 : 2,
-  }
-);
+// 3. Кінематографічний 16-bit HDR стек із апаратним DepthTexture для GTAO, оптичного Bokeh DoF дрона та SMAA!
+const rtW = Math.max(1, Math.floor(initVp.w * targetDpr));
+const rtH = Math.max(1, Math.floor(initVp.h * targetDpr));
+const hdrTarget = new THREE.WebGLRenderTarget(rtW, rtH, {
+  type: THREE.HalfFloatType,
+  format: THREE.RGBAFormat,
+  samples: 0,
+});
 
-const composer = new EffectComposer(renderer, msaaTarget);
+const composer = new EffectComposer(renderer, hdrTarget);
+composer.renderTarget1.depthTexture = new THREE.DepthTexture(rtW, rtH, THREE.UnsignedIntType);
+composer.renderTarget2.depthTexture = new THREE.DepthTexture(rtW, rtH, THREE.UnsignedIntType);
+
 const renderPass = new RenderPass(scene, cameraRig.camera);
 composer.addPass(renderPass);
+
+// Оптичний прохід GTAO + Bokeh DoF йде ОДРАЗУ після RenderPass (читає tDiffuse та readBuffer.depthTexture без конфліктів!)
+const styleGrade = createStyleGradePass(activeArtStyle);
+styleGrade.setResolution(rtW, rtH);
+composer.addPass(styleGrade.pass);
 
 const bloomPass = new UnrealBloomPass(
   new THREE.Vector2(Math.max(180, Math.floor(initVp.w * 0.5)), Math.max(120, Math.floor(initVp.h * 0.5))),
@@ -138,10 +143,20 @@ const bloomPass = new UnrealBloomPass(
 );
 composer.addPass(bloomPass);
 
-const styleGrade = createStyleGradePass(activeArtStyle);
-styleGrade.setResolution(initVp.w * targetDpr, initVp.h * targetDpr);
-composer.addPass(styleGrade.pass);
 composer.addPass(new OutputPass());
+const smaaPass = new SMAAPass(rtW, rtH);
+composer.addPass(smaaPass);
+
+// Завантажуємо справжні CC0 2K PBR фотоскани снігу/болота/ялин PolyHaven, 32-bit HDRI та високополігональні .glb авто!
+loadPhotogrammetryBundle(renderer)
+  .then((bundle) => {
+    scene.environment = bundle.nightEnvMap;
+    cityRenderer.attachPhotogrammetryTextures(bundle.textures);
+    carRenderer.attachPhotogrammetryBundle(bundle);
+  })
+  .catch((err) => {
+    console.warn('PBR bundle fallback:', err);
+  });
 
 const syncHudState = () => {
   hud.syncSettings(weatherIdx, currentWeather(), currentTires(), cameraRig.mode, sound.muted, rotationMode);
@@ -205,7 +220,20 @@ const syncViewportLayout = () => {
   renderer.setSize(w, h);
   composer.setSize(w, h);
   const dpr = renderer.getPixelRatio();
-  styleGrade.setResolution(w * dpr, h * dpr);
+  const nextRtW = Math.max(1, Math.floor(w * dpr));
+  const nextRtH = Math.max(1, Math.floor(h * dpr));
+  if (composer.renderTarget1.depthTexture) {
+    composer.renderTarget1.depthTexture.image.width = nextRtW;
+    composer.renderTarget1.depthTexture.image.height = nextRtH;
+    composer.renderTarget1.depthTexture.dispose();
+  }
+  if (composer.renderTarget2.depthTexture) {
+    composer.renderTarget2.depthTexture.image.width = nextRtW;
+    composer.renderTarget2.depthTexture.image.height = nextRtH;
+    composer.renderTarget2.depthTexture.dispose();
+  }
+  styleGrade.setResolution(nextRtW, nextRtH);
+  smaaPass.setSize(nextRtW, nextRtH);
   bloomPass.resolution.set(Math.max(180, Math.floor(w * 0.5)), Math.max(120, Math.floor(h * 0.5)));
   syncHudState();
 };
@@ -488,6 +516,23 @@ function frame(now: number): void {
   sound.update(carPhysics, ctrl, frameConeHits);
   hud.update(carPhysics, currentWeather());
 
+  const updateCinemaOptics = () => {
+    const camPos = cameraRig.camera.position;
+    const dx = camPos.x - carPhysics.x;
+    const dy = camPos.y - (carPhysics.y + 0.65);
+    const dz = camPos.z - carPhysics.z;
+    const focusDist = Math.hypot(dx, dy, dz);
+    const dofStrength = hud.isStyleLabOpen ? 0.45 : cameraRig.mode === 'aerial' ? 1.0 : 0.25;
+    styleGrade.setDepthAndOptics(
+      composer.readBuffer.depthTexture ?? null,
+      cameraRig.camera.near,
+      cameraRig.camera.far,
+      focusDist,
+      dofStrength
+    );
+  };
+  updateCinemaOptics();
+
   composer.render();
 }
 
@@ -507,6 +552,16 @@ requestAnimationFrame(frame);
 // Режим фотозйомки [F9] та dev-автоверифікації (?autosnap=1)
 let photoCounter = 1;
 const captureCompositeDataUrl = (): string => {
+  const camPos = cameraRig.camera.position;
+  const focusDist = Math.hypot(camPos.x - carPhysics.x, camPos.y - (carPhysics.y + 0.65), camPos.z - carPhysics.z);
+  const dofStrength = hud.isStyleLabOpen ? 0.45 : cameraRig.mode === 'aerial' ? 1.0 : 0.25;
+  styleGrade.setDepthAndOptics(
+    composer.readBuffer.depthTexture ?? null,
+    cameraRig.camera.near,
+    cameraRig.camera.far,
+    focusDist,
+    dofStrength
+  );
   composer.render();
   const glCanvas = renderer.domElement;
   const out = document.createElement('canvas');
