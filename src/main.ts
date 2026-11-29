@@ -100,9 +100,9 @@ scene.add(vfx.group);
 const cameraRig = new TactileCameraRig(initVp.w / initVp.h);
 const sound = new ProceduralSoundEngine();
 
-// 3. Тонкий мікро-воксельний рендер (~1.45px замість грубого 2.5px!) + атмосферний HDR Bloom
+// 3. Художня пікселізація в стилі Dead Cells (~2.1px cel-stepping + індиго-контур + rim-бліки) + HDR Bloom
 const composer = new EffectComposer(renderer);
-const pixelPass = new VoxelPixelPass(isMobileGPU ? 1.40 : 1.50, scene, cameraRig.camera);
+const pixelPass = new VoxelPixelPass(isMobileGPU ? 1.95 : 2.15, scene, cameraRig.camera);
 pixelPass.setSize(initVp.w * renderer.getPixelRatio(), initVp.h * renderer.getPixelRatio());
 composer.addPass(pixelPass);
 
@@ -353,7 +353,14 @@ function frame(now: number): void {
     activeNeon.intensity
   );
   carRenderer.sync(carPhysics, ctrl, currentWeather().headlightIntensity, rawDt);
-  vfx.update(rawDt, carPhysics, currentWeather());
+  vfx.update(
+    rawDt,
+    carPhysics,
+    currentWeather(),
+    carRenderer.tailWorldL,
+    carRenderer.tailWorldR,
+    activeNeon.intensity > 0 ? activeNeon.hex : 0
+  );
   cameraRig.update(rawDt, carPhysics);
   sound.update(carPhysics, ctrl, frameConeHits);
   hud.update(carPhysics, currentWeather());

@@ -233,6 +233,18 @@ export const SUSPENSION_INFO: Record<
   },
 };
 
+export type LiveryId = 'clean' | 'carbon_hood' | 'tokyo_tear' | 'twin_stripes' | 'rising_drift';
+
+export const LIVERY_NAMES: Record<LiveryId, string> = {
+  clean: 'Чистий Перламутр',
+  carbon_hood: 'Чорний Карбон Капот',
+  tokyo_tear: 'VeilSide Токіо Вініл',
+  twin_stripes: 'Подвійні Смуги GT',
+  rising_drift: 'JDM Drift Графіка',
+};
+
+export const LIVERY_LIST: LiveryId[] = ['clean', 'carbon_hood', 'tokyo_tear', 'twin_stripes', 'rising_drift'];
+
 export interface TuningConfig {
   carIndex: number;
   engineLevel: number; // 1..5
@@ -241,17 +253,19 @@ export interface TuningConfig {
   paintIndex: number;
   neonIndex: number;
   rimIndex: number;
+  liveryIndex: number;
 }
 
 export function createDefaultTuning(carIndex = 1): TuningConfig {
   const spec = CAR_CATALOG[carIndex];
   return {
     carIndex,
-    engineLevel: 1,
-    aeroStage: 1,
+    engineLevel: 2,
+    aeroStage: 2,
     suspension: spec.id === 'raptor' ? 'rally' : 'street',
     paintIndex: spec.defaultPaintIdx,
     neonIndex: spec.defaultNeonIdx,
     rimIndex: 0,
+    liveryIndex: spec.id === 's15' ? 2 : spec.id === 'ae86' ? 1 : spec.id === 'charger' ? 3 : 0,
   };
 }

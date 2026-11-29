@@ -175,7 +175,8 @@ canvas {
   z-index: 12;
 }
 
-.hf-hud.garage-open .hf-drawer-body {
+.hf-hud.garage-open .hf-drawer-body,
+.hf-hud.garage-open .hf-desktop-only {
   display: none !important;
 }
 
@@ -188,6 +189,47 @@ canvas {
   justify-content: space-between;
   align-items: flex-start;
   gap: 10px;
+}
+
+.hf-garage-kicker-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 3px;
+}
+
+.hf-tier-badge {
+  font-family: 'Chakra Petch', sans-serif;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 1px 7px;
+  border-radius: 4px;
+}
+
+.hf-tier-badge.tier-c {
+  background: rgba(100, 116, 139, 0.35);
+  color: #cbd5e1;
+  border: 1px solid #64748b;
+}
+
+.hf-tier-badge.tier-b {
+  background: rgba(14, 165, 233, 0.28);
+  color: #7dd3fc;
+  border: 1px solid #38bdf8;
+}
+
+.hf-tier-badge.tier-a {
+  background: rgba(168, 85, 247, 0.32);
+  color: #e9d5ff;
+  border: 1px solid #c084fc;
+}
+
+.hf-tier-badge.tier-s {
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.45), rgba(244, 63, 94, 0.45));
+  color: #fef08a;
+  border: 1px solid #fbbf24;
+  box-shadow: 0 0 12px rgba(251, 191, 36, 0.45);
 }
 
 .hf-garage-kicker {

@@ -4,6 +4,8 @@ import {
   AERO_STAGE_NAMES,
   AeroStage,
   CAR_CATALOG,
+  LIVERY_LIST,
+  LIVERY_NAMES,
   NEON_PRESETS,
   PAINT_SWATCHES,
   RIM_STYLES,
@@ -146,7 +148,10 @@ export class GameHud {
       <div class="hf-garage-sheet" id="hf-garage-sheet">
         <div class="hf-garage-header">
           <div>
-            <div class="hf-garage-kicker" id="hf-g-vibe">TOKYO DRIFT</div>
+            <div class="hf-garage-kicker-row">
+              <span class="hf-tier-badge" id="hf-g-tier">B · TUNER</span>
+              <span class="hf-garage-kicker" id="hf-g-vibe">TOKYO DRIFT</span>
+            </div>
             <div class="hf-garage-car-title" id="hf-g-title">Tokyo Silvia S15</div>
             <div class="hf-garage-car-sub" id="hf-g-sub"></div>
           </div>
@@ -192,6 +197,7 @@ export class GameHud {
         </div>
 
         <div class="hf-garage-section hf-g-bottom-opts">
+          <button class="hf-chip-btn" id="hf-g-livery-btn" type="button"></button>
           <button class="hf-chip-btn" id="hf-g-rim-btn" type="button"></button>
           <button class="hf-chip-btn" id="hf-g-tire-btn" type="button"></button>
         </div>
@@ -305,6 +311,7 @@ export class GameHud {
           paintIndex: c.defaultPaintIdx,
           neonIndex: c.defaultNeonIdx,
           suspension: c.id === 'raptor' ? 'rally' : 'street',
+          liveryIndex: c.id === 's15' ? 2 : c.id === 'ae86' ? 1 : c.id === 'charger' ? 3 : 0,
         };
         this.emitTuning();
       });
@@ -384,7 +391,16 @@ export class GameHud {
       neonRow.appendChild(btn);
     });
 
-    // 7. Диски
+    // 7. Вініл та Диски
+    const liveryBtn = this.root.querySelector('#hf-g-livery-btn') as HTMLButtonElement;
+    liveryBtn.addEventListener('click', () => {
+      this.currentTuning = {
+        ...this.currentTuning,
+        liveryIndex: ((this.currentTuning.liveryIndex ?? 0) + 1) % LIVERY_LIST.length,
+      };
+      this.emitTuning();
+    });
+
     const rimBtn = this.root.querySelector('#hf-g-rim-btn') as HTMLButtonElement;
     rimBtn.addEventListener('click', () => {
       this.currentTuning = {
@@ -420,6 +436,27 @@ export class GameHud {
 
     const rimBtn = this.root.querySelector('#hf-g-rim-btn')!;
     rimBtn.textContent = `Диски: ${RIM_STYLES[t.rimIndex].name}`;
+
+    const livKey = LIVERY_LIST[t.liveryIndex ?? 0] ?? 'clean';
+    const livBtn = this.root.querySelector('#hf-g-livery-btn')!;
+    livBtn.textContent = `Вініл: ${LIVERY_NAMES[livKey]}`;
+
+    // Ранг цінності збірки (як класи предметів у Dead Cells: C -> B -> A -> S★ ЛЕГЕНДА!)
+    const buildPower = spec.uiStats.speed * 0.6 + t.engineLevel * 1.6 + t.aeroStage * 1.1;
+    const tierEl = this.root.querySelector('#hf-g-tier') as HTMLElement;
+    if (buildPower >= 14.5) {
+      tierEl.textContent = 'S★ ЛЕГЕНДА';
+      tierEl.className = 'hf-tier-badge tier-s';
+    } else if (buildPower >= 11.5) {
+      tierEl.textContent = 'A · PRO SPEC';
+      tierEl.className = 'hf-tier-badge tier-a';
+    } else if (buildPower >= 8.5) {
+      tierEl.textContent = 'B · STREET TUNER';
+      tierEl.className = 'hf-tier-badge tier-b';
+    } else {
+      tierEl.textContent = 'C · СТОК';
+      tierEl.className = 'hf-tier-badge tier-c';
+    }
 
     // Живі смужки характеристик з урахуванням апгрейдів!
     const spdStat = Math.min(10, spec.uiStats.speed + (t.engineLevel - 1) * 0.9);

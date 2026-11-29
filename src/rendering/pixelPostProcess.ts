@@ -2,11 +2,12 @@ import * as THREE from 'three';
 import { FullScreenQuad, Pass } from 'three/examples/jsm/postprocessing/Pass.js';
 
 /**
- * Кастомний піксельно-воксельний рендер-пас у стилі @fuzzwaa:
- * 1) Рендерить 3D-сцену у низькій роздільності з NearestFilter (чіткі пікселі без мила)
- * 2) Будує темні 1px піксельні контури (depth outlines) та світлі фаски дахів/кузовів
- *    виключно за буфером глибини твердих об'єктів (прозорі конуси світла, сліди шин і дим не мають чорних рамок!)
- * 3) Додає легкий піксельний Bayer-дизеринг переходів світла як у ретро/воксельному арті
+ * 3D-to-Pixel Art рендер-пас, натхненний пайплайном Dead Cells (Motion Twin):
+ * 1) Справжня виразна пікселізація (~2.1px) з NearestFilter — ми не ховаємо пікселі, а робимо кожен піксель художнім!
+ * 2) Ступінчасте квантування яскравості (Cel-Palette Stepping) зі збереженням насиченості кольору —
+ *    перетворює 3D-градієнти на соковиті «намальовані вручну» піксельні переходи світла й тіні.
+ * 3) Глибокий темно-індиговий/фіолетовий чорнильний контур силуетів (замість брудного чорного)
+ *    + яскравий 1px rim-блік на верхніх гранях крил, спойлерів і капотів!
  */
 export class VoxelPixelPass extends Pass {
   public pixelSize: number;
@@ -14,8 +15,8 @@ export class VoxelPixelPass extends Pass {
   private camera: THREE.Camera;
   private beautyRT: THREE.WebGLRenderTarget;
   private fsQuad: FullScreenQuad;
-  private renderWidth = 320;
-  private renderHeight = 180;
+  private renderWidth = 360;
+  private renderHeight = 200;
 
   constructor(pixelSize: number, scene: THREE.Scene, camera: THREE.Camera) {
     super();
@@ -43,8 +44,8 @@ export class VoxelPixelPass extends Pass {
         tDepth: { value: null },
         uTexelSize: { value: new THREE.Vector2(1 / this.renderWidth, 1 / this.renderHeight) },
         uResolution: { value: new THREE.Vector2(this.renderWidth, this.renderHeight) },
-        uOutlineStrength: { value: 0.44 },
-        uBevelStrength: { value: 0.08 },
+        uOutlineStrength: { value: 0.78 },
+        uRimStrength: { value: 0.22 },
       },
       vertexShader: /* glsl */ `
         varying vec2 vUv;
@@ -59,37 +60,16 @@ export class VoxelPixelPass extends Pass {
         uniform vec2 uTexelSize;
         uniform vec2 uResolution;
         uniform float uOutlineStrength;
-        uniform float uBevelStrength;
+        uniform float uRimStrength;
         varying vec2 vUv;
 
         float readDepth(vec2 offset) {
           return texture2D(tDepth, vUv + offset * uTexelSize).r;
         }
 
-        // Матриця Баєра 4x4 для делікатного піксельного дизерингу градієнтів світла
-        float bayer4x4(vec2 pixelCoord) {
-          vec2 p = mod(floor(pixelCoord), 4.0);
-          int idx = int(p.y * 4.0 + p.x);
-          if (idx == 0) return 0.0 / 16.0;
-          if (idx == 1) return 8.0 / 16.0;
-          if (idx == 2) return 2.0 / 16.0;
-          if (idx == 3) return 10.0 / 16.0;
-          if (idx == 4) return 12.0 / 16.0;
-          if (idx == 5) return 4.0 / 16.0;
-          if (idx == 6) return 14.0 / 16.0;
-          if (idx == 7) return 6.0 / 16.0;
-          if (idx == 8) return 3.0 / 16.0;
-          if (idx == 9) return 11.0 / 16.0;
-          if (idx == 10) return 1.0 / 16.0;
-          if (idx == 11) return 9.0 / 16.0;
-          if (idx == 12) return 15.0 / 16.0;
-          if (idx == 13) return 7.0 / 16.0;
-          if (idx == 14) return 13.0 / 16.0;
-          return 5.0 / 16.0;
-        }
-
         void main() {
           vec4 col = texture2D(tDiffuse, vUv);
+          vec3 rgb = col.rgb;
 
           float dC = readDepth(vec2(0.0, 0.0));
           float dL = readDepth(vec2(-1.0, 0.0));
@@ -97,25 +77,36 @@ export class VoxelPixelPass extends Pass {
           float dU = readDepth(vec2(0.0, 1.0));
           float dD = readDepth(vec2(0.0, -1.0));
 
-          // Зовнішній темний 1px піксельний контур на перепаді висоти об'єкта (авто, конуси, ліхтарі, дахи)
-          // Малюємо контур на ближчому або сусідньому пікселі при різкому стрибку глибини в ортографічній проєкції
+          // 1) Ступінчаста cel-палітра у дусі Dead Cells для не-емісивних поверхонь (прибирає «мильний 3D-пластик»!)
+          float val = max(max(rgb.r, rgb.g), rgb.b);
+          if (val > 0.001 && val < 1.05) {
+            vec3 normHue = rgb / val;
+            // Підсилюємо соковитість кольору в півтінях
+            float lumaGray = dot(normHue, vec3(0.299, 0.587, 0.114));
+            normHue = mix(vec3(lumaGray), normHue, 1.18);
+            // Ступінчасті рівні освітлення (12 виразних сходинок яскравості)
+            float steppedVal = floor(val * 12.0 + 0.45) / 12.0;
+            rgb = normHue * mix(val, steppedVal, 0.52);
+          }
+
+          // 2) Зовнішній 1px контур силуету (глибоке темно-фіолетове чорнило Dead Cells замість сірого!)
           float maxFurther = max(max(dL - dC, dR - dC), max(dU - dC, dD - dC));
-          float outline = step(0.0042, maxFurther);
+          float outline = step(0.0038, maxFurther);
 
-          // Легка воксельна світла фаска на верхніх гранях кузовів і парапетів дахів
-          float laplacian = abs((dL + dR + dU + dD) - 4.0 * dC);
-          float bevel = step(0.0014, laplacian) * (1.0 - outline);
+          // 3) Внутрішній 1px rim-блік на верхніх гранях капота, спойлера, крил та дахів
+          // Підсвічуємо верхню та ліву грань об'єкта теплим/неоновим контровим світлом!
+          float topCrease = max(dU - dC, dL - dC);
+          float innerRidge = step(0.0011, abs((dL + dR + dU + dD) - 4.0 * dC)) * (1.0 - outline);
+          float rimMask = max(innerRidge, step(0.0020, topCrease) * (1.0 - outline));
 
-          vec3 rgb = col.rgb;
-          // Делікатний дизеринг без помітної сітки на дахах
-          float dither = (bayer4x4(vUv * uResolution) - 0.5) * 0.005;
-          rgb = max(vec3(0.0), rgb + vec3(dither));
+          // Додаємо іскристий rim-блік на гранях
+          rgb += (rgb * 0.35 + vec3(0.06, 0.08, 0.14)) * rimMask * uRimStrength;
 
-          // Застосовуємо світлу фаску та темне чорнильне обведення (#0d111c)
-          rgb *= (1.0 + bevel * uBevelStrength);
-          rgb = mix(rgb, rgb * 0.22 + vec3(0.012, 0.016, 0.030), outline * uOutlineStrength);
+          // Фірмовий глибокий індиго-пурпуровий контур силуету
+          vec3 inkColor = vec3(0.024, 0.018, 0.058);
+          rgb = mix(rgb, inkColor, outline * uOutlineStrength);
 
-          gl_FragColor = vec4(rgb, col.a);
+          gl_FragColor = vec4(max(vec3(0.0), rgb), col.a);
         }
       `,
     });
@@ -124,11 +115,10 @@ export class VoxelPixelPass extends Pass {
   }
 
   override setSize(width: number, height: number): void {
-    // Фіксуємо стабільний масштаб воксельного пікселя незалежно від Retina DPR
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const effectiveDivisor = this.pixelSize * dpr;
-    this.renderWidth = Math.max(240, Math.floor(width / effectiveDivisor));
-    this.renderHeight = Math.max(135, Math.floor(height / effectiveDivisor));
+    this.renderWidth = Math.max(260, Math.floor(width / effectiveDivisor));
+    this.renderHeight = Math.max(150, Math.floor(height / effectiveDivisor));
 
     this.beautyRT.setSize(this.renderWidth, this.renderHeight);
     const mat = this.fsQuad.material as THREE.ShaderMaterial;

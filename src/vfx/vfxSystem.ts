@@ -22,6 +22,17 @@ interface PrecipDrop {
   z: number;
 }
 
+interface TailTrailSegment {
+  alive: boolean;
+  midX: number;
+  midY: number;
+  midZ: number;
+  yaw: number;
+  len: number;
+  age: number;
+  maxAge: number;
+}
+
 /**
  * Без-алокаційна воксельно-піксельна система ефектів (InstancedMesh, depthWrite: false):
  * - Сліди шин на асфальті та снігу
@@ -57,6 +68,14 @@ export class VfxSystem {
   private precipMesh: THREE.InstancedMesh;
   private precipMat: THREE.MeshBasicMaterial;
   private drops: PrecipDrop[] = [];
+
+  // Світлові неонові шлейфи стоп-сигналів у дрифті та на Нітро (Akira / Initial D / Dead Cells weapon trails!)
+  private readonly maxTrails = 180;
+  private trailMesh: THREE.InstancedMesh;
+  private trails: TailTrailSegment[] = [];
+  private trailCursor = 0;
+  private prevTailL = { x: 0, y: 0, z: 0, valid: false };
+  private prevTailR = { x: 0, y: 0, z: 0, valid: false };
 
   private dummy = new THREE.Object3D();
   private tmpColor = new THREE.Color();
@@ -156,10 +175,32 @@ export class VfxSystem {
       });
     }
     this.group.add(this.precipMesh);
+
+    // Світлові стрічки за ліхтарями (адитивне сяйво для HDR Bloom!)
+    const trailGeo = new THREE.BoxGeometry(0.30, 0.18, 1.0);
+    const trailMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.88,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.trailMesh = new THREE.InstancedMesh(trailGeo, trailMat, this.maxTrails);
+    this.trailMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.dummy.scale.set(0, 0, 0);
+    this.dummy.updateMatrix();
+    for (let i = 0; i < this.maxTrails; i++) {
+      this.trails.push({ alive: false, midX: 0, midY: 0, midZ: 0, yaw: 0, len: 0, age: 0, maxAge: 0.38 });
+      this.trailMesh.setMatrixAt(i, this.dummy.matrix);
+      this.trailMesh.setColorAt(i, new THREE.Color(0xff2e63));
+    }
+    this.group.add(this.trailMesh);
   }
 
   clearSkidOrigin(): void {
     for (const w of this.prevWheelPos) w.valid = false;
+    this.prevTailL.valid = false;
+    this.prevTailR.valid = false;
   }
 
   emitCollisionSparks(events: CollisionEvent[]): void {
@@ -189,7 +230,45 @@ export class VfxSystem {
     }
   }
 
-  update(dt: number, car: VehiclePhysics, weather: WeatherPreset): void {
+  update(
+    dt: number,
+    car: VehiclePhysics,
+    weather: WeatherPreset,
+    tailL?: THREE.Vector3,
+    tailR?: THREE.Vector3,
+    neonHex = 0x000000
+  ): void {
+    // 0. Світлові шлейфи стопів у заносі або на Нітро!
+    const emitRibbon = (car.isDrifting && car.speedKmh > 24) || car.isBoosting;
+    if (tailL && tailR) {
+      this.processTailRibbon(tailL, this.prevTailL, emitRibbon, car.isBoosting ? 0x38bdf8 : neonHex || 0xff2a6d);
+      this.processTailRibbon(tailR, this.prevTailR, emitRibbon, car.isBoosting ? 0x38bdf8 : 0xff2a6d);
+    }
+
+    let anyTrailUpdated = false;
+    for (let i = 0; i < this.maxTrails; i++) {
+      const tr = this.trails[i];
+      if (!tr.alive) continue;
+      anyTrailUpdated = true;
+      tr.age += dt;
+      if (tr.age >= tr.maxAge) {
+        tr.alive = false;
+        this.dummy.scale.set(0, 0, 0);
+        this.dummy.updateMatrix();
+        this.trailMesh.setMatrixAt(i, this.dummy.matrix);
+        continue;
+      }
+      const fade = 1.0 - tr.age / tr.maxAge;
+      this.dummy.position.set(tr.midX, tr.midY, tr.midZ);
+      this.dummy.rotation.set(0, tr.yaw, 0);
+      this.dummy.scale.set(fade, fade, tr.len * 1.06);
+      this.dummy.updateMatrix();
+      this.trailMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    if (anyTrailUpdated) {
+      this.trailMesh.instanceMatrix.needsUpdate = true;
+      if (this.trailMesh.instanceColor) this.trailMesh.instanceColor.needsUpdate = true;
+    }
     for (let i = 0; i < 4; i++) {
       const w = car.wheels[i];
       const prev = this.prevWheelPos[i];
@@ -404,5 +483,43 @@ export class VfxSystem {
 
     this.tmpColor.setHex(hexColor);
     this.puffMesh.setColorAt(idx, this.tmpColor);
+  }
+
+  private processTailRibbon(
+    cur: THREE.Vector3,
+    prev: { x: number; y: number; z: number; valid: boolean },
+    active: boolean,
+    hexColor: number
+  ): void {
+    if (active && prev.valid) {
+      const dx = cur.x - prev.x;
+      const dz = cur.z - prev.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.22 && dist < 3.5) {
+        const idx = this.trailCursor;
+        this.trailCursor = (this.trailCursor + 1) % this.maxTrails;
+        const tr = this.trails[idx];
+        tr.alive = true;
+        tr.midX = (cur.x + prev.x) * 0.5;
+        tr.midY = (cur.y + prev.y) * 0.5;
+        tr.midZ = (cur.z + prev.z) * 0.5;
+        tr.yaw = Math.atan2(dx, dz);
+        tr.len = dist;
+        tr.age = 0;
+        tr.maxAge = 0.52;
+
+        this.tmpColor.setHex(hexColor);
+        this.trailMesh.setColorAt(idx, this.tmpColor);
+
+        prev.x = cur.x;
+        prev.y = cur.y;
+        prev.z = cur.z;
+      }
+    } else {
+      prev.x = cur.x;
+      prev.y = cur.y;
+      prev.z = cur.z;
+      prev.valid = true;
+    }
   }
 }
