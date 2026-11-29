@@ -1,29 +1,41 @@
 import { ControlState } from '../core/input';
+import { VehiclePhysics } from '../physics/vehiclePhysics';
 
 export type ScreenRotationMode = 'auto' | 'cw' | 'ccw';
 
+interface ActiveTouchInfo {
+  side: 'left' | 'right';
+  startTime: number;
+  startX: number;
+  startY: number;
+  swipedNitro: boolean;
+}
+
+/**
+ * Аркадне двопальцеве мобільне керування у стилі хітів PAKO / Smash Bandits / Reckless Getaway:
+ * - Ніяких джойстиків і піаніно з 4 кнопок! Екран майже на 100% чистий.
+ * - Авто-газ вмикається після першого дотику.
+ * - Ліва половина екрана = Поворот ВЛІВО, Права половина екрана = Поворот ВПРАВО.
+ * - Затиснув поворот + додав другий палець на швидкості = ДРИФТ (Ручник у бік повороту!).
+ * - Затиснув обидва пальці одночасно (або біля стіни на малій швидкості) = ГАЛЬМО та ЗАДНІЙ ХІД (R).
+ * - Свайп вгору будь-ким пальцем АБО одна компактна кнопка [⚡ НІТРО] по центру знизу = Буст!
+ */
 export class TouchControlsOverlay {
   public readonly isTouchDevice: boolean;
   public rotationMode: ScreenRotationMode = 'auto';
+  public autoDriveStarted = false;
 
   private container: HTMLElement;
-  private stickZone: HTMLElement;
-  private stickBase: HTMLElement;
-  private stickKnob: HTMLElement;
-  private stickHint: HTMLElement;
+  private leftZoneIndicator: HTMLElement;
+  private rightZoneIndicator: HTMLElement;
+  private startBannerEl: HTMLElement;
+  private nitroBtnEl: HTMLButtonElement;
 
-  private steerPointerId: number | null = null;
-  private startClientX = 0;
-  private startClientY = 0;
-  private steerValue = 0;
-  private readonly maxRadius = 46;
-
-  private activeButtons = {
-    gas: new Set<number>(),
-    brake: new Set<number>(),
-    drift: new Set<number>(),
-    nitro: new Set<number>(),
-  };
+  private touches = new Map<number, ActiveTouchInfo>();
+  private primarySteerSide: 'left' | 'right' | null = null;
+  private bothMode: 'drift' | 'brake_reverse' | null = null;
+  private nitroBtnPointers = new Set<number>();
+  private swipeNitroTimer = 0;
 
   private onInteract?: () => void;
 
@@ -37,178 +49,241 @@ export class TouchControlsOverlay {
     this.container = document.createElement('div');
     this.container.className = `hf-touch-layer ${this.isTouchDevice ? 'touch-enabled' : ''}`;
     this.container.innerHTML = `
-      <div class="hf-stick-zone" id="hf-stick-zone">
-        <div class="hf-stick-hint" id="hf-stick-hint">
-          <div class="hf-stick-hint-ring"><span>◀</span><span>▶</span></div>
-          <div class="hf-stick-hint-txt">КЕРМО</div>
-        </div>
-        <div class="hf-stick-base" id="hf-stick-base">
-          <div class="hf-stick-knob" id="hf-stick-knob"></div>
-        </div>
+      <div class="hf-split-Pad" id="hf-split-pad">
+        <div class="hf-side-feedback left" id="hf-side-left"><span>◀</span></div>
+        <div class="hf-side-feedback right" id="hf-side-right"><span>▶</span></div>
       </div>
 
-      <div class="hf-pedals-cluster">
-        <div class="hf-pedals-upper">
-          <button class="hf-touch-btn drift" id="hf-btn-drift" type="button">ДРИФТ</button>
-          <button class="hf-touch-btn nitro" id="hf-btn-nitro" type="button">НІТРО</button>
-        </div>
-        <div class="hf-pedals-lower">
-          <button class="hf-touch-btn brake" id="hf-btn-brake" type="button">ГАЛЬМО<span>R</span></button>
-          <button class="hf-touch-btn gas" id="hf-btn-gas" type="button">ГАЗ</button>
-        </div>
+      <div class="hf-mobile-start-prompt" id="hf-start-prompt">
+        <div class="hf-prompt-title">ТОРКНИСЬ ЕКРАНА, ЩОБ РУШИТИ</div>
+        <div class="hf-prompt-sub">Лівий бік ◀ · Правий бік ▶ · Обидва пальці = Дрифт / Гальмо</div>
       </div>
+
+      <button class="hf-nitro-pill" id="hf-nitro-pill" type="button">
+        <span class="hf-nitro-icon">⚡</span> НІТРО
+        <span class="hf-nitro-fill" id="hf-nitro-pill-fill"></span>
+      </button>
     `;
 
     mount.appendChild(this.container);
 
-    this.stickZone = this.container.querySelector('#hf-stick-zone')!;
-    this.stickBase = this.container.querySelector('#hf-stick-base')!;
-    this.stickKnob = this.container.querySelector('#hf-stick-knob')!;
-    this.stickHint = this.container.querySelector('#hf-stick-hint')!;
+    this.leftZoneIndicator = this.container.querySelector('#hf-side-left')!;
+    this.rightZoneIndicator = this.container.querySelector('#hf-side-right')!;
+    this.startBannerEl = this.container.querySelector('#hf-start-prompt')!;
+    this.nitroBtnEl = this.container.querySelector('#hf-nitro-pill') as HTMLButtonElement;
 
-    this.bindJoystickEvents();
-    this.bindPedalButton('#hf-btn-gas', 'gas');
-    this.bindPedalButton('#hf-btn-brake', 'brake');
-    this.bindPedalButton('#hf-btn-drift', 'drift');
-    this.bindPedalButton('#hf-btn-nitro', 'nitro');
+    this.bindSplitScreenEvents();
+    this.bindNitroPill();
+  }
+
+  public resetToStandby(): void {
+    this.touches.clear();
+    this.primarySteerSide = null;
+    this.bothMode = null;
+    this.swipeNitroTimer = 0;
+    this.autoDriveStarted = false;
+    this.startBannerEl.classList.remove('hidden');
+    this.syncVisualFeedback();
   }
 
   /**
-   * Переводить екранні координати пальця (clientX, clientY) у локальні координати stickZone,
-   * враховуючи як нативний поворот телефона, так і примусовий поворот контейнера на ±90°!
+   * Визначає, у ліву чи праву половину ІГРОВОГО екрана торкнувся палець
+   * (коректно враховує і звичайний режим, і примусовий переворот ↻ / ↺).
    */
-  private clientToZoneLocal(clientX: number, clientY: number): { x: number; y: number } {
+  private getLogicalCoords(clientX: number, clientY: number): { lx: number; ly: number; width: number } {
     const w = window.innerWidth;
     const h = window.innerHeight;
-    const zoneH = this.stickZone.offsetHeight || (this.rotationMode === 'auto' ? h * 0.68 : w * 0.68);
-    const appH = this.rotationMode === 'auto' ? h : w;
-    const zoneTop = appH - zoneH;
-
     if (this.rotationMode === 'cw') {
-      // #app повернутий на +90deg (верх гри праворуч, лівий край угорі)
-      return {
-        x: clientY,
-        y: w - clientX - zoneTop,
-      };
+      return { lx: clientY, ly: w - clientX, width: h };
     }
     if (this.rotationMode === 'ccw') {
-      // #app повернутий на -90deg
-      return {
-        x: h - clientY,
-        y: clientX - zoneTop,
-      };
+      return { lx: h - clientY, ly: clientX, width: h };
     }
-    const rect = this.stickZone.getBoundingClientRect();
-    return {
-      x: clientX - rect.left,
-      y: clientY - rect.top,
-    };
+    return { lx: clientX, ly: clientY, width: w };
   }
 
-  private clientDeltaToLocal(dClientX: number, dClientY: number): { dx: number; dy: number } {
-    if (this.rotationMode === 'cw') {
-      return { dx: dClientY, dy: -dClientX };
-    }
-    if (this.rotationMode === 'ccw') {
-      return { dx: -dClientY, dy: dClientX };
-    }
-    return { dx: dClientX, dy: dClientY };
-  }
+  private bindSplitScreenEvents(): void {
+    const pad = this.container.querySelector<HTMLElement>('#hf-split-pad')!;
 
-  private bindJoystickEvents(): void {
-    this.stickZone.addEventListener('pointerdown', (e: PointerEvent) => {
-      if (this.steerPointerId !== null) return;
+    pad.addEventListener('pointerdown', (e: PointerEvent) => {
       e.preventDefault();
       this.onInteract?.();
-      this.steerPointerId = e.pointerId;
-      this.stickZone.setPointerCapture(e.pointerId);
 
-      this.startClientX = e.clientX;
-      this.startClientY = e.clientY;
-      const localPos = this.clientToZoneLocal(e.clientX, e.clientY);
-
-      this.stickHint.classList.add('hidden');
-      this.stickBase.classList.add('active');
-      this.stickBase.style.transform = `translate(${localPos.x}px, ${localPos.y}px)`;
-      this.stickKnob.style.transform = `translate(0px, 0px)`;
-      this.steerValue = 0;
-    });
-
-    this.stickZone.addEventListener('pointermove', (e: PointerEvent) => {
-      if (e.pointerId !== this.steerPointerId) return;
-      e.preventDefault();
-
-      const { dx, dy } = this.clientDeltaToLocal(
-        e.clientX - this.startClientX,
-        e.clientY - this.startClientY
-      );
-
-      const dist = Math.hypot(dx, dy);
-      const clampedDist = Math.min(this.maxRadius, dist);
-      const angle = Math.atan2(dy, dx);
-      const kx = Math.cos(angle) * clampedDist;
-      const ky = Math.sin(angle) * clampedDist * 0.45;
-
-      this.stickKnob.style.transform = `translate(${kx}px, ${ky}px)`;
-
-      const rawNorm = Math.max(-1, Math.min(1, dx / this.maxRadius));
-      const deadzone = 0.07;
-      if (Math.abs(rawNorm) < deadzone) {
-        this.steerValue = 0;
-      } else {
-        const scaled = (Math.abs(rawNorm) - deadzone) / (1 - deadzone);
-        this.steerValue = Math.sign(rawNorm) * Math.pow(scaled, 1.12);
+      if (!this.autoDriveStarted) {
+        this.autoDriveStarted = true;
+        this.startBannerEl.classList.add('hidden');
       }
+
+      pad.setPointerCapture(e.pointerId);
+      const { lx, ly, width } = this.getLogicalCoords(e.clientX, e.clientY);
+      const side: 'left' | 'right' = lx < width * 0.5 ? 'left' : 'right';
+      const now = performance.now();
+
+      // Якщо один палець уже тримав поворот більше 95 мс, а гравець підтиснув другий — фіксуємо бік для Дрифту!
+      if (this.touches.size === 1) {
+        const first = Array.from(this.touches.values())[0];
+        if (first.side !== side) {
+          const gapMs = now - first.startTime;
+          if (gapMs > 95) {
+            this.primarySteerSide = first.side;
+            this.bothMode = 'drift';
+          } else {
+            // Одночасне натискання обома пальцями = екстрене гальмо / задній хід
+            this.bothMode = 'brake_reverse';
+          }
+        }
+      } else if (this.touches.size === 0) {
+        this.primarySteerSide = side;
+        this.bothMode = null;
+      }
+
+      this.touches.set(e.pointerId, {
+        side,
+        startTime: now,
+        startX: lx,
+        startY: ly,
+        swipedNitro: false,
+      });
+
+      this.syncVisualFeedback();
     });
 
-    const releaseStick = (e: PointerEvent) => {
-      if (e.pointerId !== this.steerPointerId) return;
-      this.steerPointerId = null;
-      this.steerValue = 0;
-      this.stickBase.classList.remove('active');
-      this.stickKnob.style.transform = `translate(0px, 0px)`;
-      this.stickHint.classList.remove('hidden');
-    };
+    pad.addEventListener('pointermove', (e: PointerEvent) => {
+      const info = this.touches.get(e.pointerId);
+      if (!info) return;
 
-    this.stickZone.addEventListener('pointerup', releaseStick);
-    this.stickZone.addEventListener('pointercancel', releaseStick);
-  }
-
-  private bindPedalButton(selector: string, key: keyof TouchControlsOverlay['activeButtons']): void {
-    const btn = this.container.querySelector<HTMLButtonElement>(selector)!;
-
-    btn.addEventListener('pointerdown', (e: PointerEvent) => {
-      e.preventDefault();
-      this.onInteract?.();
-      btn.setPointerCapture(e.pointerId);
-      this.activeButtons[key].add(e.pointerId);
-      btn.classList.add('pressed');
+      const { lx, ly } = this.getLogicalCoords(e.clientX, e.clientY);
+      const dy = info.startY - ly; // свайп вгору (> 48px) миттєво вмикає заряд Нітро!
+      const dx = Math.abs(lx - info.startX);
+      if (!info.swipedNitro && dy > 48 && dy > dx * 1.2) {
+        info.swipedNitro = true;
+        this.swipeNitroTimer = 1.35; // 1.35 сек порції Нітро по свайпу вгору!
+      }
     });
 
     const release = (e: PointerEvent) => {
-      this.activeButtons[key].delete(e.pointerId);
-      if (this.activeButtons[key].size === 0) {
-        btn.classList.remove('pressed');
+      if (!this.touches.has(e.pointerId)) return;
+      this.touches.delete(e.pointerId);
+
+      if (this.touches.size === 1) {
+        const remaining = Array.from(this.touches.values())[0];
+        this.primarySteerSide = remaining.side;
+        this.bothMode = null;
+      } else if (this.touches.size === 0) {
+        this.primarySteerSide = null;
+        this.bothMode = null;
+      }
+
+      this.syncVisualFeedback();
+    };
+
+    pad.addEventListener('pointerup', release);
+    pad.addEventListener('pointercancel', release);
+    pad.addEventListener('lostpointercapture', release);
+  }
+
+  private bindNitroPill(): void {
+    this.nitroBtnEl.addEventListener('pointerdown', (e: PointerEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.onInteract?.();
+      if (!this.autoDriveStarted) {
+        this.autoDriveStarted = true;
+        this.startBannerEl.classList.add('hidden');
+      }
+      this.nitroBtnEl.setPointerCapture(e.pointerId);
+      this.nitroBtnPointers.add(e.pointerId);
+      this.nitroBtnEl.classList.add('pressed');
+    });
+
+    const release = (e: PointerEvent) => {
+      this.nitroBtnPointers.delete(e.pointerId);
+      if (this.nitroBtnPointers.size === 0) {
+        this.nitroBtnEl.classList.remove('pressed');
       }
     };
 
-    btn.addEventListener('pointerup', release);
-    btn.addEventListener('pointercancel', release);
-    btn.addEventListener('lostpointercapture', release);
+    this.nitroBtnEl.addEventListener('pointerup', release);
+    this.nitroBtnEl.addEventListener('pointercancel', release);
+    this.nitroBtnEl.addEventListener('lostpointercapture', release);
   }
 
-  poll(): ControlState {
-    const gas = this.activeButtons.gas.size > 0;
-    const brake = this.activeButtons.brake.size > 0;
-    const drift = this.activeButtons.drift.size > 0;
-    const nitro = this.activeButtons.nitro.size > 0;
+  private syncVisualFeedback(): void {
+    let hasL = false;
+    let hasR = false;
+    for (const t of this.touches.values()) {
+      if (t.side === 'left') hasL = true;
+      if (t.side === 'right') hasR = true;
+    }
+    this.leftZoneIndicator.classList.toggle('active', hasL);
+    this.rightZoneIndicator.classList.toggle('active', hasR);
+  }
 
+  public updateHudState(car: VehiclePhysics, dt: number): void {
+    if (this.swipeNitroTimer > 0) {
+      this.swipeNitroTimer = Math.max(0, this.swipeNitroTimer - dt);
+    }
+    const fillEl = this.nitroBtnEl.querySelector<HTMLElement>('#hf-nitro-pill-fill');
+    if (fillEl) {
+      fillEl.style.width = `${Math.round(car.nitroCharge * 100)}%`;
+    }
+    this.nitroBtnEl.classList.toggle('ready', car.nitroCharge > 0.2);
+  }
+
+  poll(carSpeedKmh = 0): ControlState {
+    if (!this.autoDriveStarted) {
+      return { throttle: 0, brake: 0, steer: 0, handbrake: false, nitro: false };
+    }
+
+    let leftTouch: ActiveTouchInfo | null = null;
+    let rightTouch: ActiveTouchInfo | null = null;
+    const now = performance.now();
+
+    for (const t of this.touches.values()) {
+      if (t.side === 'left') leftTouch = t;
+      else rightTouch = t;
+    }
+
+    const nitroActive = this.nitroBtnPointers.size > 0 || this.swipeNitroTimer > 0;
+
+    // 1. Обидва пальці на екрані: розумне розділення ДРИФТ vs ГАЛЬМО / РЕВЕРС
+    if (leftTouch && rightTouch) {
+      // Якщо швидкість впала нижче 18 км/год (уперлися в стіну або зупинилися) — переходимо в Гальмо/Задній хід!
+      if (this.bothMode === 'drift' && carSpeedKmh > 18) {
+        const dir = this.primarySteerSide === 'left' ? -1 : 1;
+        return {
+          throttle: 0.9,
+          brake: 0,
+          steer: dir,
+          handbrake: true,
+          nitro: nitroActive,
+        };
+      }
+      return {
+        throttle: 0,
+        brake: 1,
+        steer: 0,
+        handbrake: false,
+        nitro: false,
+      };
+    }
+
+    // 2. Один палець зліва або справа: плавна прогресія керма (короткий тап = м'яке підрулювання, утримання = крутий поворот!)
+    let steer = 0;
+    const single = leftTouch ?? rightTouch;
+    if (single) {
+      const heldSec = (now - single.startTime) / 1000;
+      const ramp = Math.min(1.0, 0.52 + (heldSec / 0.17) * 0.48);
+      steer = (single.side === 'left' ? -1 : 1) * ramp;
+    }
+
+    // 3. Базовий стан — комфортний Авто-газ!
     return {
-      throttle: gas || nitro ? 1 : 0,
-      brake: brake ? 1 : 0,
-      steer: this.steerValue,
-      handbrake: drift,
-      nitro,
+      throttle: 1,
+      brake: 0,
+      steer,
+      handbrake: false,
+      nitro: nitroActive,
     };
   }
 }

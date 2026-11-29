@@ -480,7 +480,7 @@ kbd {
   background: linear-gradient(90deg, #0284c7, #38bdf8, #bae6fd);
 }
 
-/* ================= СЕНСОРНИЙ ШАР ================= */
+/* ================= ЧИСТЕ ДВОПАЛЬЦЕВЕ МОБІЛЬНЕ КЕРУВАННЯ (БЕЗ ПЕДАЛЕЙ І ДЖОЙСТИКА!) ================= */
 .hf-touch-layer {
   position: absolute;
   inset: 0;
@@ -499,170 +499,123 @@ kbd {
   }
 }
 
-.hf-stick-zone {
+.hf-split-Pad {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+  touch-action: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.hf-side-feedback {
+  width: 56px;
+  height: 110px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  color: rgba(226, 232, 240, 0.24);
+  pointer-events: none;
+  transition: all 0.12s ease;
+}
+
+.hf-side-feedback.left {
+  border-radius: 0 999px 999px 0;
+  padding-right: 8px;
+}
+
+.hf-side-feedback.right {
+  border-radius: 999px 0 0 999px;
+  padding-left: 8px;
+}
+
+.hf-side-feedback.active {
+  color: #fde68a;
+  background: radial-gradient(circle, rgba(251, 191, 36, 0.22) 0%, transparent 72%);
+  transform: scale(1.15);
+}
+
+.hf-mobile-start-prompt {
+  position: absolute;
+  left: 50%;
+  bottom: 22%;
+  transform: translateX(-50%);
+  background: rgba(11, 16, 28, 0.84);
+  border: 1px solid rgba(251, 191, 36, 0.5);
+  border-radius: 12px;
+  padding: 10px 16px;
+  text-align: center;
+  pointer-events: none;
+  white-space: nowrap;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+
+.hf-mobile-start-prompt.hidden {
+  opacity: 0;
+  transform: translateX(-50%) translateY(10px);
+}
+
+.hf-prompt-title {
+  font-family: 'Chakra Petch', sans-serif;
+  font-weight: 700;
+  font-size: 14px;
+  letter-spacing: 0.06em;
+  color: #fbbf24;
+  margin-bottom: 3px;
+}
+
+.hf-prompt-sub {
+  font-size: 11px;
+  color: #cbd5e1;
+}
+
+/* Єдина компактна кнопка НІТРО внизу по центру (також дублюється свайпом вгору!) */
+.hf-nitro-pill {
+  position: absolute;
+  left: 50%;
+  bottom: max(12px, env(safe-area-inset-bottom) + 6px);
+  transform: translateX(-50%);
+  pointer-events: auto;
+  touch-action: none;
+  overflow: hidden;
+  font-family: 'Chakra Petch', sans-serif;
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  color: #e0f2fe;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1.5px solid rgba(56, 189, 248, 0.55);
+  border-radius: 999px;
+  padding: 7px 22px;
+  cursor: pointer;
+  opacity: 0.5;
+  transition: transform 0.08s ease, opacity 0.15s ease;
+}
+
+.hf-nitro-pill.ready {
+  opacity: 0.92;
+  box-shadow: 0 0 16px rgba(56, 189, 248, 0.28);
+}
+
+.hf-nitro-pill.pressed {
+  transform: translateX(-50%) scale(0.93);
+  background: rgba(14, 165, 233, 0.75);
+}
+
+.hf-nitro-fill {
   position: absolute;
   left: 0;
   bottom: 0;
-  width: 48%;
-  height: 74%;
-  pointer-events: auto;
-  touch-action: none;
-}
-
-.hf-stick-hint {
-  position: absolute;
-  left: max(22px, env(safe-area-inset-left) + 14px);
-  bottom: max(22px, env(safe-area-inset-bottom) + 14px);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  opacity: 0.45;
+  height: 3px;
+  background: #38bdf8;
   pointer-events: none;
 }
 
-.hf-stick-hint.hidden {
-  opacity: 0;
-}
-
-.hf-stick-hint-ring {
-  width: 76px;
-  height: 76px;
-  border-radius: 50%;
-  border: 1.5px dashed rgba(148, 163, 184, 0.55);
-  background: rgba(15, 23, 42, 0.28);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 12px;
-  font-size: 13px;
-  color: #cbd5e1;
-}
-
-.hf-stick-hint-txt {
-  font-family: 'Chakra Petch', sans-serif;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: #cbd5e1;
-}
-
-.hf-stick-base {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 96px;
-  height: 96px;
-  margin-left: -48px;
-  margin-top: -48px;
-  border-radius: 50%;
-  background: rgba(15, 23, 42, 0.45);
-  border: 2px solid rgba(56, 189, 248, 0.6);
-  display: none;
-  align-items: center;
-  justify-content: center;
-  pointer-events: none;
-}
-
-.hf-stick-base.active {
-  display: flex;
-}
-
-.hf-stick-knob {
-  width: 42px;
-  height: 42px;
-  border-radius: 50%;
-  background: radial-gradient(circle at 35% 35%, #fde68a, #f59e0b);
-  border: 2px solid #fffbeb;
-}
-
-.hf-pedals-cluster {
-  position: absolute;
-  right: max(14px, env(safe-area-inset-right) + 10px);
-  bottom: max(14px, env(safe-area-inset-bottom) + 8px);
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 8px;
-  pointer-events: auto;
-}
-
-.hf-pedals-upper,
-.hf-pedals-lower {
-  display: flex;
-  gap: 8px;
-  align-items: flex-end;
-}
-
-.hf-touch-btn {
-  font-family: 'Chakra Petch', sans-serif;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  border-radius: 13px;
-  cursor: pointer;
-  touch-action: none;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  transition: transform 0.05s ease, background 0.08s ease;
-}
-
-.hf-touch-btn.pressed {
-  transform: scale(0.93);
-}
-
-.hf-touch-btn.gas {
-  width: 84px;
-  height: 92px;
-  font-size: 16px;
-  color: #fef3c7;
-  background: rgba(217, 119, 6, 0.36);
-  border: 1.8px solid rgba(251, 191, 36, 0.72);
-}
-.hf-touch-btn.gas.pressed {
-  background: rgba(245, 158, 11, 0.75);
-}
-
-.hf-touch-btn.brake {
-  width: 68px;
-  height: 72px;
-  font-size: 11.5px;
-  color: #fecdd3;
-  background: rgba(190, 18, 60, 0.30);
-  border: 1.8px solid rgba(251, 113, 133, 0.62);
-}
-.hf-touch-btn.brake span {
-  font-size: 10px;
-  opacity: 0.8;
-}
-.hf-touch-btn.brake.pressed {
-  background: rgba(225, 29, 72, 0.72);
-}
-
-.hf-touch-btn.drift {
-  width: 74px;
-  height: 46px;
-  font-size: 12.5px;
-  color: #fde68a;
-  background: rgba(15, 23, 42, 0.55);
-  border: 1.6px solid rgba(251, 191, 36, 0.55);
-}
-.hf-touch-btn.drift.pressed {
-  background: rgba(234, 179, 8, 0.68);
-  color: #0f172a;
-}
-
-.hf-touch-btn.nitro {
-  width: 76px;
-  height: 46px;
-  font-size: 12.5px;
-  color: #e0f2fe;
-  background: rgba(2, 132, 199, 0.36);
-  border: 1.6px solid rgba(56, 189, 248, 0.72);
-}
-.hf-touch-btn.nitro.pressed {
-  background: rgba(14, 165, 233, 0.82);
+.hf-nitro-icon {
+  color: #38bdf8;
 }
 
 /* ================= ЗАГАЛЬНА МОБІЛЬНА АДАПТАЦІЯ ================= */

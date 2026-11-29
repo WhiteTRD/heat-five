@@ -68,7 +68,7 @@ export class InputManager {
     this.touchOverlay = overlay;
   }
 
-  poll(): ControlState {
+  poll(carSpeedKmh = 0): ControlState {
     let throttle = this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0;
     let brake = this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0;
     let steer = 0;
@@ -78,14 +78,26 @@ export class InputManager {
     let handbrake = this.keys.has('Space');
     let nitro = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
 
-    // Сенсорне керування (плаваючий джойстик + педалі)
-    if (this.touchOverlay) {
-      const t = this.touchOverlay.poll();
-      throttle = Math.max(throttle, t.throttle);
-      brake = Math.max(brake, t.brake);
-      if (Math.abs(t.steer) > 0.001) steer = t.steer;
-      if (t.handbrake) handbrake = true;
-      if (t.nitro) nitro = true;
+    // Сенсорне двопальцеве керування з Авто-газом
+    if (this.touchOverlay && this.touchOverlay.autoDriveStarted) {
+      const t = this.touchOverlay.poll(carSpeedKmh);
+      // Якщо клавіатура не натиснута, беремо чистий стан тач-керування
+      const anyKey =
+        this.keys.has('KeyW') ||
+        this.keys.has('KeyS') ||
+        this.keys.has('KeyA') ||
+        this.keys.has('KeyD') ||
+        this.keys.has('ArrowUp') ||
+        this.keys.has('ArrowDown') ||
+        this.keys.has('ArrowLeft') ||
+        this.keys.has('ArrowRight');
+      if (!anyKey) {
+        throttle = t.throttle;
+        brake = t.brake;
+        steer = t.steer;
+        handbrake = t.handbrake;
+        nitro = t.nitro;
+      }
     }
 
     // Підтримка геймпада

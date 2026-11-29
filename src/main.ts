@@ -178,6 +178,7 @@ const resetCar = () => {
   propsPhysics.resetAll();
   cityRenderer.syncProps(propsPhysics);
   vfx.clearSkidOrigin();
+  touchOverlay.resetToStandby();
 };
 
 const cycleScreenRotation = () => {
@@ -267,7 +268,8 @@ function frame(now: number): void {
   const rawDt = Math.min(0.034, (now - prevTime) / 1000);
   prevTime = now;
 
-  const ctrl = input.poll();
+  const ctrl = input.poll(carPhysics.speedKmh);
+  touchOverlay.updateHudState(carPhysics, rawDt);
 
   if (hitStopRemaining > 0) {
     hitStopRemaining -= rawDt;
