@@ -29,7 +29,7 @@ const isMobileGPU =
 
 let rotationMode: ScreenRotationMode = 'auto';
 let activeTuning: TuningConfig = createDefaultTuning(1);
-let activeArtStyle: ArtStyleId = 'tokyo_2003';
+let activeArtStyle: ArtStyleId = 'gritty_35mm';
 
 const urlStyle = new URLSearchParams(window.location.search).get('style') as ArtStyleId | null;
 if (urlStyle && ART_STYLE_LIST.includes(urlStyle)) {

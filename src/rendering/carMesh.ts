@@ -13,7 +13,7 @@ export class HeroCarRenderer {
   private wheelContainer = new THREE.Group();
 
   private activeBuilt: BuiltStyledCar | null = null;
-  private styleId: ArtStyleId = 'tokyo_2003';
+  private styleId: ArtStyleId = 'gritty_35mm';
 
   private shadowMesh: THREE.Mesh;
   private underglowMesh: THREE.Mesh;
@@ -35,7 +35,7 @@ export class HeroCarRenderer {
   private tailAnchorL = new THREE.Object3D();
   private tailAnchorR = new THREE.Object3D();
 
-  constructor(initialTuning: TuningConfig, initialStyle: ArtStyleId = 'tokyo_2003') {
+  constructor(initialTuning: TuningConfig, initialStyle: ArtStyleId = 'gritty_35mm') {
     this.styleId = initialStyle;
     this.root.add(this.bodyPivot);
     this.bodyPivot.add(this.dynamicModelGroup);
@@ -190,15 +190,15 @@ export class HeroCarRenderer {
 
     if (neon.intensity > 0.01) {
       this.underglowMat.color.setHex(neon.hex);
-      const styleNeonScale = this.styleId === 'ashen_diorama' ? 0.38 : 0.62;
+      const styleNeonScale = this.styleId === 'se7en_grunge' ? 0.0 : 0.56;
       this.underglowMat.opacity = styleNeonScale * neon.intensity;
-      this.underglowMesh.visible = true;
+      this.underglowMesh.visible = styleNeonScale > 0;
     } else {
       this.underglowMat.opacity = 0;
       this.underglowMesh.visible = false;
     }
 
-    this.headSpotLight.color.setHex(this.styleId === 'ashen_diorama' ? 0xffdfa8 : 0xdceeff);
+    this.headSpotLight.color.setHex(this.styleId === 'se7en_grunge' ? 0xffdfa8 : 0xdceeff);
 
     this.tailAnchorL.position.set(-W * 0.33, y0 + H * 0.65, L * 0.5 + 0.06);
     this.tailAnchorR.position.set(W * 0.33, y0 + H * 0.65, L * 0.5 + 0.06);

@@ -7,6 +7,11 @@ import {
   createSoftVolumetricHeadlightTexture,
 } from './carMesh';
 import { createRadialGlowTexture } from './cityRenderer';
+import {
+  buildCorrugatedRustMaps,
+  buildGrittyPatchedAsphaltMaps,
+  buildWeatheredWallMaps,
+} from './grimeMaterials';
 import { buildStyledCar } from './styledCarBuilder';
 
 export interface LineupCarSlot {
@@ -17,16 +22,13 @@ export interface LineupCarSlot {
 }
 
 /**
- * Повномасштабний живий сет у дусі «The Fast and the Furious (2001) × Tokyo Drift (2006)»:
- * - Ліворуч/позаду: відкритий бокс тюнінг-майстерні «深夜工房 · HAN’S GARAGE» з двостійковим підйомником,
- *   червоними інструментальними шафами, вежами напівсліків, бочками Motul, люмінесцентними лампами під стелею
- *   та неоновими вивісками японських провулків.
- * - На задньому плані зверху: бетонна естакада швидкісного шосе Shuto Expressway з натрієвими ліхтарями,
- *   колонами у чорно-жовтій розмітці та токійські стовпи з провислими лініями електропередач.
- * - Праворуч: в'їзд до заміського Country Club гольф-поля з розлогими гіллястими деревами (без «конусних ялинок»!),
- *   піщаним бункером, прапорцем і гольф-каром.
- * - На передньому плані: 5 витягнутих низьких авто (2.55:1) на мокрому асфальті з розміткою «止まれ»,
- *   люком із парою, неоном днища й горизонтальними анаморфними бліками фар!
+ * Невилизаний, живий світ згідно з Арт-Брифом (Контраст Східної Азії + промзони першого Форсажу):
+ * 1) Підпільна майстерня-схованка під іржавою естакадою (напівпіднята ролета, домкрати, зварювальні балони,
+ *    ланцюгова таль на двотаврі, стопки старих шин, плями мастила й картонна лежанка механіка).
+ * 2) Старий квартал Чайнатауну / Гуанчжоу (облуплена штукатурка з оголеною цеглою, іржаві клітки на вікнах 防盗网,
+ *    кондиціонери з патьоками, зелена будівельна сітка риштувань, пластикові табуретки біля нічної локшинної й жмути кабелів).
+ * 3) Індустріальний залізничний переїзд першого Форсажу (рейки зі шпалами крізь потрісканий бітумний асфальт,
+ *    миготливий червоний світлофор переїзду ✖ та обшарпаний морський контейнер HKG-40928).
  */
 export class StyleLabStage {
   public group = new THREE.Group();
@@ -38,32 +40,38 @@ export class StyleLabStage {
 
   private sodiumLights: THREE.PointLight[] = [];
   private garageBayLights: THREE.PointLight[] = [];
+  private railSignalLight: THREE.PointLight;
+  private railLampMatL!: THREE.MeshBasicMaterial;
+  private railLampMatR!: THREE.MeshBasicMaterial;
   private steamMeshes: THREE.Mesh[] = [];
   private disposables: Array<{ dispose: () => void }> = [];
-  private currentStyle: ArtStyleId = 'tokyo_2003';
+  private currentStyle: ArtStyleId = 'gritty_35mm';
 
-  constructor(initialStyle: ArtStyleId = 'tokyo_2003') {
+  constructor(initialStyle: ArtStyleId = 'gritty_35mm') {
     this.group.add(this.contentGroup);
 
-    // Теплі натрієві ліхтарі вулиці та естакади (золотисто-бурштинове світло старого Форсажу!)
     for (const [lx, ly, lz] of [
-      [-9.2, 4.4, -2.2],
-      [0.6, 4.4, -2.2],
-      [8.4, 4.4, -2.2],
+      [-9.4, 4.5, -2.0],
+      [0.4, 4.5, -2.0],
+      [8.8, 4.5, -2.0],
     ]) {
-      const pl = new THREE.PointLight(0xff9b30, 30, 22, 1.65);
+      const pl = new THREE.PointLight(0xff9828, 32, 22, 1.65);
       pl.position.set(lx, ly, lz);
       this.group.add(pl);
       this.sodiumLights.push(pl);
     }
 
-    // Люмінесцентне бірюзово-зелене світло всередині відкритого тюнінг-гаража Ханна!
-    for (const gx of [-8.4, -4.6]) {
-      const gl = new THREE.PointLight(0x4efce0, 26, 15, 1.6);
-      gl.position.set(gx, 3.05, -5.6);
+    for (const gx of [-8.8, -5.0]) {
+      const gl = new THREE.PointLight(0x52f7dc, 26, 15, 1.6);
+      gl.position.set(gx, 2.95, -5.6);
       this.group.add(gl);
       this.garageBayLights.push(gl);
     }
+
+    // Червоний пульсуючий ліхтар залізничного переїзду праворуч!
+    this.railSignalLight = new THREE.PointLight(0xff2626, 20, 14, 1.7);
+    this.railSignalLight.position.set(5.85, 2.85, -2.55);
+    this.group.add(this.railSignalLight);
 
     this.rebuild(initialStyle);
   }
@@ -89,24 +97,34 @@ export class StyleLabStage {
       gl.color.setHex(preset.garageFluorescentHex);
       gl.intensity = preset.garageFluorescentIntensity;
     }
+    this.railSignalLight.color.setHex(preset.railCrossingHex);
 
-    this.buildWetTokyoStreetAndSteam(styleId);
-    this.buildOpenTuningGarageAndIzakaya(styleId);
-    this.buildShutoOverpassAndPowerLines(styleId);
-    this.buildCountryClubAndBranchingTrees(styleId);
-    this.buildFiveCarLineup(styleId);
+    this.buildPatchedAsphaltAndRailroad(styleId);
+    this.buildUndergroundHideoutAndChinatown(styleId);
+    this.buildViaductContainerAndCables(styleId);
+    this.buildFiveBattleCarLineup(styleId);
   }
 
   public animate(elapsed: number): void {
+    // Жива пара з чавунного люка та чанів вуличної локшинної!
     for (let i = 0; i < this.steamMeshes.length; i++) {
       const m = this.steamMeshes[i];
-      const phase = (elapsed * 0.42 + i * 0.33) % 1;
-      m.position.y = 0.12 + phase * 1.45;
-      m.position.x = -5.6 + Math.sin(elapsed * 1.1 + i) * 0.22 + phase * 0.35;
-      const sc = 0.55 + phase * 1.35;
-      m.scale.setScalar(sc);
-      (m.material as THREE.MeshBasicMaterial).opacity = Math.sin(phase * Math.PI) * 0.16;
+      const baseX = (m.userData.baseX as number) ?? -5.6;
+      const phase = (elapsed * 0.38 + i * 0.31) % 1;
+      m.position.y = (m.userData.baseY as number) + phase * 1.55;
+      m.position.x = baseX + Math.sin(elapsed * 1.2 + i) * 0.18 + phase * 0.32;
+      m.scale.setScalar(0.55 + phase * 1.4);
+      (m.material as THREE.MeshBasicMaterial).opacity = Math.sin(phase * Math.PI) * 0.15;
     }
+
+    // Поперемінне миготіння двох червоних вогнів залізничного переїзду (як у першому Форсажі!)
+    const blinkLeft = Math.sin(elapsed * 5.2) > 0;
+    const preset = ART_STYLE_PRESETS[this.currentStyle];
+    if (this.railLampMatL && this.railLampMatR) {
+      this.railLampMatL.color.setHex(blinkLeft ? 0xff2e2e : 0x330808);
+      this.railLampMatR.color.setHex(!blinkLeft ? 0xff2e2e : 0x330808);
+    }
+    this.railSignalLight.intensity = preset.railCrossingIntensity * (0.75 + 0.25 * Math.abs(Math.sin(elapsed * 5.2)));
   }
 
   public toggleCarFrontRearPose(): boolean {
@@ -122,94 +140,216 @@ export class StyleLabStage {
     return item;
   }
 
-  private buildWetTokyoStreetAndSteam(styleId: ArtStyleId): void {
-    const isVox = styleId === 'micro_voxel';
+  private addMergedBatch(geos: THREE.BufferGeometry[], mat: THREE.Material, cast = true): void {
+    if (geos.length === 0) return;
+    const normalized = geos.map((g) => {
+      const ni = g.index ? g.toNonIndexed() : g;
+      if (ni !== g) g.dispose();
+      ni.computeVertexNormals();
+      if (!ni.attributes.uv) {
+        ni.setAttribute(
+          'uv',
+          new THREE.BufferAttribute(new Float32Array(ni.attributes.position.count * 2), 2)
+        );
+      }
+      return ni;
+    });
+    const mg = mergeGeometries(normalized);
+    for (const ng of normalized) ng.dispose();
+    if (!mg) return;
+    this.track(mg);
+    const m = new THREE.Mesh(mg, mat);
+    m.castShadow = cast;
+    m.receiveShadow = true;
+    this.contentGroup.add(m);
+  }
 
-    // 1. Широке мокре полотно нічного асфальту з масляним блиском, слідами дрифту й написом «止まれ»!
-    const roadTex = this.track(createTokyoWetAsphaltTexture(isVox));
-    const roadRoughTex = this.track(createWetAsphaltRoughnessMap(isVox));
+  private buildPatchedAsphaltAndRailroad(styleId: ArtStyleId): void {
+    // 1. Потрісканий асфальт промзони зі смоляними змійками, бетонними латками та 3D NormalMap!
+    const asphaltMaps = buildGrittyPatchedAsphaltMaps();
+    this.track(asphaltMaps.map);
+    this.track(asphaltMaps.normalMap);
+    this.track(asphaltMaps.roughnessMap);
+
     const roadMat = this.track(
       new THREE.MeshStandardMaterial({
-        map: roadTex,
-        roughnessMap: roadRoughTex,
-        roughness: 0.72,
-        metalness: 0.28,
-        envMapIntensity: styleId === 'tokyo_2003' ? 1.65 : 1.25,
+        map: asphaltMaps.map,
+        normalMap: asphaltMaps.normalMap,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        roughnessMap: asphaltMaps.roughnessMap,
+        roughness: 0.92,
+        metalness: 0.20,
+        envMapIntensity: styleId === 'gritty_35mm' ? 1.55 : 1.15,
       })
     );
-    const roadMesh = new THREE.Mesh(this.track(new THREE.PlaneGeometry(46, 24)), roadMat);
+    const roadMesh = new THREE.Mesh(this.track(new THREE.PlaneGeometry(48, 25)), roadMat);
     roadMesh.rotation.x = -Math.PI / 2;
-    roadMesh.position.set(0, 0, 3.5);
+    roadMesh.position.set(0, 0, 3.6);
     roadMesh.receiveShadow = true;
     this.contentGroup.add(roadMesh);
 
-    // Тротуар із темних бетонних плит, бордюрів і заїздного пандуса перед гаражем
-    const walkTex = this.track(createSidewalkConcreteTexture(isVox));
+    // 2. Потрісканий тротуар із вищербленими чорно-жовтими бордюрами й купою щебеню/сміття у водостоку!
+    const walkMaps = buildWeatheredWallMaps('#242830', 0.12);
+    this.track(walkMaps.map);
+    this.track(walkMaps.normalMap);
+    this.track(walkMaps.roughnessMap);
+
     const walkMat = this.track(
       new THREE.MeshStandardMaterial({
-        map: walkTex,
-        roughness: 0.68,
-        metalness: 0.12,
+        map: walkMaps.map,
+        normalMap: walkMaps.normalMap,
+        roughness: 0.85,
       })
     );
-    const walkMesh = new THREE.Mesh(this.track(new THREE.BoxGeometry(46, 0.15, 8.6)), walkMat);
-    walkMesh.position.set(0, 0.075, -6.8);
+    const walkMesh = new THREE.Mesh(this.track(new THREE.BoxGeometry(48, 0.15, 9.2)), walkMat);
+    walkMesh.position.set(0, 0.075, -7.1);
     walkMesh.receiveShadow = true;
     this.contentGroup.add(walkMesh);
 
     const curbGeos: THREE.BufferGeometry[] = [];
-    for (let cx = -18; cx <= 18; cx += 1.05) {
-      // Знижений бордюр-пандус навпроти воріт тюнінг-боксу (-9.5 .. -3.5)
-      const isDriveway = cx > -9.6 && cx < -3.4;
-      const ch = isDriveway ? 0.06 : 0.17;
-      const block = new THREE.BoxGeometry(1.0, ch, 0.28);
-      block.translate(cx, ch * 0.5, -2.42);
-      curbGeos.push(block);
+    const sleeperWoodGeos: THREE.BufferGeometry[] = [];
+    const steelRailGeos: THREE.BufferGeometry[] = [];
+
+    for (let cx = -18; cx <= 18; cx += 1.08) {
+      const isRamp = (cx > -10.0 && cx < -3.6) || (cx > 5.8 && cx < 10.2);
+      const ch = isRamp ? 0.05 : 0.17;
+      // Легка неідеальна кривизна старих бетонних бордюрів!
+      const tilt = Math.sin(cx * 3.7) * 0.025;
+      const b = new THREE.BoxGeometry(1.01, ch, 0.28);
+      b.rotateZ(tilt);
+      b.translate(cx, ch * 0.5, -2.42 + Math.cos(cx * 2.1) * 0.015);
+      curbGeos.push(b);
     }
 
-    // Чавунний каналізаційний люк Токіо на передньому плані + клуби теплої пари!
-    const manhole = new THREE.CylinderGeometry(0.44, 0.44, 0.025, isVox ? 10 : 20);
-    manhole.translate(-5.6, 0.014, 3.55);
+    // Дрібне каміння та уламки цегли вздовж водостоку
+    for (let d = 0; d < 28; d++) {
+      const dx = -12 + ((d * 4.37) % 24);
+      const dz = -2.18 + ((d * 0.73) % 0.35);
+      const pebble = new THREE.DodecahedronGeometry(0.04 + (d % 3) * 0.02, 0);
+      pebble.scale(1.2, 0.55, 1.0);
+      pebble.translate(dx, 0.02, dz);
+      curbGeos.push(pebble);
+    }
+
+    // 3. СПРАВЖНЯ ДІАГОНАЛЬНА ЗАЛІЗНИЧНА КОЛІЯ ПРОМЗОНИ (Дерев'яні шпали + 2 блискучі сталеві рейки!)
+    const trackAngle = -0.34;
+    const trackCenterX = 9.4;
+    const trackCenterZ = 0.6;
+    const cosA = Math.cos(trackAngle);
+    const sinA = Math.sin(trackAngle);
+
+    for (let s = -13; s <= 13; s++) {
+      const distAlong = s * 0.68;
+      const sleeper = new THREE.BoxGeometry(2.15, 0.045, 0.22);
+      sleeper.rotateY(trackAngle);
+      sleeper.translate(
+        trackCenterX + Math.sin(trackAngle) * distAlong,
+        0.012,
+        trackCenterZ + Math.cos(trackAngle) * distAlong
+      );
+      sleeperWoodGeos.push(sleeper);
+    }
+    for (const gaugeSide of [-0.72, 0.72]) {
+      const rail = new THREE.BoxGeometry(0.085, 0.075, 18.5);
+      rail.rotateY(trackAngle);
+      rail.translate(
+        trackCenterX + cosA * gaugeSide,
+        0.042,
+        trackCenterZ - sinA * gaugeSide
+      );
+      steelRailGeos.push(rail);
+    }
+
+    // Чавунний люк з парою
+    const manhole = new THREE.CylinderGeometry(0.45, 0.45, 0.025, 18);
+    manhole.translate(-5.8, 0.014, 3.65);
     curbGeos.push(manhole);
 
-    const mergedCurb = this.track(mergeGeometries(curbGeos));
-    for (const g of curbGeos) g.dispose();
     const curbMat = this.track(
-      new THREE.MeshStandardMaterial({ color: 0x323844, roughness: 0.72, metalness: 0.24 })
+      new THREE.MeshStandardMaterial({ color: 0x343942, roughness: 0.84, metalness: 0.15 })
     );
-    const curbMesh = new THREE.Mesh(mergedCurb, curbMat);
-    curbMesh.castShadow = true;
-    curbMesh.receiveShadow = true;
-    this.contentGroup.add(curbMesh);
+    const woodSleeperMat = this.track(
+      new THREE.MeshStandardMaterial({ color: 0x261d18, roughness: 0.92 })
+    );
+    const railSteelMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0x94a3b8,
+        roughness: 0.22,
+        metalness: 0.90,
+        envMapIntensity: 1.4,
+      })
+    );
 
+    this.addMergedBatch(curbGeos, curbMat);
+    this.addMergedBatch(sleeperWoodGeos, woodSleeperMat);
+    this.addMergedBatch(steelRailGeos, railSteelMat);
+
+    // Світлофор залізничного переїзду ✖ RAILWAY CROSSING праворуч біля колії!
+    const sigGroup = new THREE.Group();
+    sigGroup.position.set(5.95, 0.15, -2.72);
+    const sigPost = new THREE.Mesh(
+      this.track(new THREE.CylinderGeometry(0.06, 0.07, 3.3, 10)),
+      railSteelMat
+    );
+    sigPost.position.y = 1.65;
+    sigPost.castShadow = true;
+    sigGroup.add(sigPost);
+
+    // Схрещені біло-червоні таблички Андріївського хреста (✖)
+    const crossMat = this.track(new THREE.MeshStandardMaterial({ color: 0xdbe2ea, roughness: 0.5 }));
+    for (const rotZ of [0.68, -0.68]) {
+      const blade = new THREE.Mesh(this.track(new THREE.BoxGeometry(1.18, 0.14, 0.04)), crossMat);
+      blade.position.set(0, 2.95, 0.08);
+      blade.rotation.z = rotZ;
+      sigGroup.add(blade);
+    }
+    this.railLampMatL = this.track(new THREE.MeshBasicMaterial({ color: 0xff2e2e }));
+    this.railLampMatR = this.track(new THREE.MeshBasicMaterial({ color: 0x330808 }));
+    const lampL = new THREE.Mesh(this.track(new THREE.CylinderGeometry(0.11, 0.11, 0.08, 12)), this.railLampMatL);
+    lampL.rotation.x = Math.PI / 2;
+    lampL.position.set(-0.28, 2.48, 0.10);
+    const lampR = new THREE.Mesh(this.track(new THREE.CylinderGeometry(0.11, 0.11, 0.08, 12)), this.railLampMatR);
+    lampR.rotation.x = Math.PI / 2;
+    lampR.position.set(0.28, 2.48, 0.10);
+    sigGroup.add(lampL, lampR);
+    this.contentGroup.add(sigGroup);
+
+    // Клуби теплої пари з люка на дорозі та з чана нічної локшинної в Чайнатауні!
     const steamTex = this.track(createRadialGlowTexture('#cbd5e1'));
-    for (let s = 0; s < 3; s++) {
+    for (const [bx, by, bz] of [
+      [-5.8, 0.15, 3.65],
+      [-5.6, 0.35, 3.70],
+      [-0.8, 1.05, -3.55],
+    ]) {
       const smMat = this.track(
         new THREE.MeshBasicMaterial({
           map: steamTex,
           transparent: true,
-          opacity: 0.12,
+          opacity: 0.14,
           depthWrite: false,
         })
       );
-      const sm = new THREE.Mesh(this.track(new THREE.PlaneGeometry(1.6, 1.6)), smMat);
-      sm.position.set(-5.6, 0.3 + s * 0.4, 3.55);
+      const sm = new THREE.Mesh(this.track(new THREE.PlaneGeometry(1.7, 1.7)), smMat);
+      sm.position.set(bx, by, bz);
+      sm.userData.baseX = bx;
+      sm.userData.baseY = by;
       this.contentGroup.add(sm);
       this.steamMeshes.push(sm);
     }
   }
 
-  private buildOpenTuningGarageAndIzakaya(styleId: ArtStyleId): void {
-    const isVox = styleId === 'micro_voxel';
+  private buildUndergroundHideoutAndChinatown(styleId: ArtStyleId): void {
     const preset = ART_STYLE_PRESETS[styleId];
 
-    const darkWallGeos: THREE.BufferGeometry[] = [];
-    const steelGeos: THREE.BufferGeometry[] = [];
-    const redToolGeos: THREE.BufferGeometry[] = [];
-    const blueLiftGeos: THREE.BufferGeometry[] = [];
+    const brickWallGeos: THREE.BufferGeometry[] = [];
+    const chinatownWallGeos: THREE.BufferGeometry[] = [];
+    const rustyIronGeos: THREE.BufferGeometry[] = [];
+    const redPropGeos: THREE.BufferGeometry[] = [];
+    const bluePropGeos: THREE.BufferGeometry[] = [];
     const tireRubberGeos: THREE.BufferGeometry[] = [];
     const fluorTubeGeos: THREE.BufferGeometry[] = [];
-    const warmBulbGeos: THREE.BufferGeometry[] = [];
+    const warmWindowGeos: THREE.BufferGeometry[] = [];
+    const bambooScaffoldGeos: THREE.BufferGeometry[] = [];
 
     const addB = (
       arr: THREE.BufferGeometry[],
@@ -220,456 +360,359 @@ export class StyleLabStage {
       y: number,
       z: number,
       rx = 0,
-      ry = 0
+      ry = 0,
+      rz = 0
     ) => {
       const g = new THREE.BoxGeometry(sx, sy, sz);
       if (rx !== 0) g.rotateX(rx);
       if (ry !== 0) g.rotateY(ry);
+      if (rz !== 0) g.rotateZ(rz);
       g.translate(x, y, z);
       arr.push(g);
     };
 
-    // === 1. ВІДКРИТИЙ ДВОСЕКЦІЙНИЙ ТЮНІНГ-ГАРАЖ «深夜工房 · HAN’S MOTORWORKS» (X: -10.8 .. -3.0) ===
-    // Задня й бічні стіни глибокого боксу + другий індустріальний поверх (щоб всередині був справжній 3D-простір!)
-    addB(darkWallGeos, 8.2, 5.8, 0.35, -6.9, 3.05, -8.35); // задня стіна боксу
-    addB(darkWallGeos, 0.42, 5.8, 4.6, -10.85, 3.05, -6.2); // ліва колона/стіна
-    addB(darkWallGeos, 0.42, 5.8, 4.6, -2.95, 3.05, -6.2); // права колона/стіна
-    addB(darkWallGeos, 0.36, 3.5, 0.45, -6.9, 1.9, -4.05); // центральний стовп між двома воротами
-    // Другий поверх над відкритими воротами + карниз даху
-    addB(darkWallGeos, 8.2, 2.35, 4.5, -6.9, 4.72, -6.15);
-    addB(steelGeos, 8.5, 0.24, 4.8, -6.9, 5.95, -6.10);
+    // === 1. ПІДПІЛЬНА МАЙСТЕРНЯ-СХОВАНКА ПІД ЕСТАКАДОЮ (X: -11.4 .. -3.2) ===
+    addB(brickWallGeos, 8.4, 5.2, 0.38, -7.3, 2.75, -8.5);
+    addB(brickWallGeos, 0.45, 5.2, 4.8, -11.3, 2.75, -6.25);
+    addB(brickWallGeos, 0.45, 5.2, 4.8, -3.3, 2.75, -6.25);
+    addB(brickWallGeos, 0.42, 3.6, 0.48, -7.3, 1.95, -4.05);
+    addB(brickWallGeos, 8.4, 1.65, 4.7, -7.3, 4.52, -6.2);
 
-    // Напівпідняті сталеві ролети воріт зверху отворів
-    addB(steelGeos, 3.45, 0.52, 0.18, -8.85, 3.28, -4.02);
-    addB(steelGeos, 3.45, 0.52, 0.18, -4.95, 3.28, -4.02);
+    // Напівпідняті пошарпані сталеві ролети (ліва піднята високо для виїзду, права опущена наполовину!)
+    addB(rustyIronGeos, 3.55, 0.65, 0.14, -9.3, 3.25, -4.02);
+    addB(rustyIronGeos, 3.55, 1.45, 0.14, -5.3, 2.85, -4.02);
 
-    // Люмінесцентні трубки денного світла під стелею боксу!
-    for (const fx of [-9.4, -8.2, -5.5, -4.3]) {
-      addB(fluorTubeGeos, 0.12, 0.06, 2.6, fx, 3.42, -6.1);
+    // Двотаврова сталева балка під стелею + підвішена ланцюгова таль для зняття двигунів!
+    addB(rustyIronGeos, 7.8, 0.18, 0.22, -7.3, 3.45, -6.0);
+    const hoistChain = new THREE.CylinderGeometry(0.025, 0.025, 1.45, 6);
+    hoistChain.translate(-8.9, 2.68, -6.0);
+    rustyIronGeos.push(hoistChain);
+
+    // Люмінесцентні лампи під стелею (одна злегка перекошена на ланцюжку!)
+    addB(fluorTubeGeos, 0.12, 0.05, 2.5, -9.5, 3.32, -6.1);
+    addB(fluorTubeGeos, 0.12, 0.05, 2.4, -5.4, 3.24, -6.1, 0.06);
+
+    // Підкатний гідравлічний домкрат, стійки-козлики, газозварювальні балони на візку та інструменти!
+    addB(redPropGeos, 0.36, 0.14, 0.85, -9.2, 0.22, -5.4, 0, 0.35);
+    addB(rustyIronGeos, 0.05, 0.88, 0.05, -9.0, 0.58, -5.05, -0.45); // ручка домкрата!
+    // Зварювальні балони (кисень + ацетилен) біля центрального стовпа
+    for (const [bx, colArr] of [
+      [-7.65, bluePropGeos],
+      [-7.42, redPropGeos],
+    ] as const) {
+      const tank = new THREE.CylinderGeometry(0.11, 0.11, 1.32, 10);
+      tank.translate(bx, 0.81, -4.55);
+      colArr.push(tank);
     }
+    // Пошарпані червоні верстаки й шафи
+    addB(redPropGeos, 1.45, 1.05, 0.58, -5.3, 0.68, -7.8);
+    addB(rustyIronGeos, 1.48, 0.06, 0.62, -5.3, 1.23, -7.8);
 
-    // Двостійковий синій гідравлічний підйомник у лівому боксі!
-    addB(blueLiftGeos, 0.22, 2.85, 0.24, -9.85, 1.58, -6.25);
-    addB(blueLiftGeos, 0.22, 2.85, 0.24, -7.75, 1.58, -6.25);
-    addB(blueLiftGeos, 2.32, 0.12, 0.16, -8.80, 2.96, -6.25);
-    addB(steelGeos, 0.65, 0.08, 0.12, -9.45, 0.42, -5.95, 0, 0.35);
-    addB(steelGeos, 0.65, 0.08, 0.12, -8.15, 0.42, -5.95, 0, -0.35);
-
-    // Червоні інструментальні шафи механіка (Snap-on / KTC) + верстак у правому боксі!
-    addB(redToolGeos, 1.35, 1.08, 0.58, -5.45, 0.69, -7.75);
-    addB(steelGeos, 1.38, 0.06, 0.62, -5.45, 1.25, -7.75);
-    addB(redToolGeos, 0.86, 1.48, 0.56, -4.15, 0.89, -7.75);
-
-    // Вежі складених гоночних напівсліків біля входу в бокс!
-    const addTireStack = (tx: number, tz: number, count: number) => {
-      for (let i = 0; i < count; i++) {
-        const tg = new THREE.CylinderGeometry(0.34, 0.34, 0.25, isVox ? 10 : 18);
-        tg.translate(tx + (i % 2) * 0.03, 0.28 + i * 0.255, tz);
-        tireRubberGeos.push(tg);
-      }
-      // Ще одне колесо притулене під кутом!
-      const lean = new THREE.CylinderGeometry(0.34, 0.34, 0.25, isVox ? 10 : 18);
-      lean.rotateZ(1.18);
-      lean.translate(tx + 0.46, 0.46, tz + 0.18);
-      tireRubberGeos.push(lean);
-    };
-    addTireStack(-10.35, -3.75, 4);
-    addTireStack(-6.85, -3.72, 3);
-
-    // Бочки моторного масла у кутку боксу
-    for (const [dx, dz] of [
-      [-3.52, -4.45],
-      [-3.42, -5.18],
+    // Хаотичні стопки старих дрифтових шин і бочки з відпрацьованим мастилом
+    for (const [tx, tz, n] of [
+      [-10.7, -3.72, 4],
+      [-7.25, -3.68, 3],
+      [-10.4, -6.8, 5],
     ]) {
-      const drum = new THREE.CylinderGeometry(0.28, 0.28, 0.88, isVox ? 10 : 16);
+      for (let i = 0; i < n; i++) {
+        const t = new THREE.CylinderGeometry(0.34, 0.34, 0.25, 16);
+        t.translate(tx + ((i % 2) - 0.5) * 0.05, 0.28 + i * 0.25, tz);
+        tireRubberGeos.push(t);
+      }
+    }
+    for (const [dx, dz] of [
+      [-3.8, -4.5],
+      [-3.68, -5.25],
+    ]) {
+      const drum = new THREE.CylinderGeometry(0.28, 0.28, 0.88, 14);
       drum.translate(dx, 0.59, dz);
-      blueLiftGeos.push(drum);
+      bluePropGeos.push(drum);
     }
 
-    // Вікна другого поверху майстерні + кондиціонери й мідні магістралі!
-    for (const wx of [-9.1, -6.9, -4.7]) {
-      addB(warmBulbGeos, 1.45, 1.05, 0.08, wx, 4.65, -3.88);
-      addB(steelGeos, 1.58, 0.08, 0.22, wx, 4.10, -3.82);
-    }
-    for (const ay of [3.95, 4.75]) {
-      addB(steelGeos, 0.66, 0.46, 0.30, -3.35, ay, -3.76);
-    }
-    addB(steelGeos, 0.06, 5.4, 0.06, -3.05, 2.85, -3.84);
+    // === 2. АВТЕНТИЧНИЙ КВАРТАЛ КИТАЮ / ЧАЙНАТАУНУ «城中村 · 修车 · 牛肉面» (X: -3.0 .. +4.5) ===
+    // Чотириповерхова тісна бетонно-кахельна будівля у патьоках дощу
+    addB(chinatownWallGeos, 6.8, 6.8, 4.2, 0.7, 3.55, -6.15);
 
-    // Жовто-чорні смуги небезпеки на центральному стовпі гаража!
-    const hazardTex = this.track(createHazardStripeTexture(isVox));
-    const hazardMat = this.track(new THREE.MeshStandardMaterial({ map: hazardTex, roughness: 0.6 }));
-    const hazardPillar = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.40, 1.35, 0.48)), hazardMat);
-    hazardPillar.position.set(-6.9, 0.82, -4.05);
-    this.contentGroup.add(hazardPillar);
+    // КУЛЬТОВА ДЕТАЛЬ КИТАЙСЬКИХ РАЙОНІВ: виступаючі іржаві металеві решітки-клітки на вікнах (防盗网) + кондиціонери!
+    for (const floorY of [3.55, 5.25]) {
+      for (const wx of [-1.4, 0.7, 2.75]) {
+        addB(warmWindowGeos, 1.28, 1.08, 0.08, wx, floorY, -4.04);
+        // Виступаючий каркас сталевої клітки вікна (глибина 36 см назовні стіни!)
+        addB(rustyIronGeos, 1.42, 0.05, 0.38, wx, floorY - 0.56, -3.88);
+        addB(rustyIronGeos, 1.42, 0.05, 0.38, wx, floorY + 0.56, -3.88);
+        for (let barX = -0.66; barX <= 0.67; barX += 0.22) {
+          addB(rustyIronGeos, 0.028, 1.12, 0.028, wx + barX, floorY, -3.70);
+        }
+        // Зовнішній пошарпаний блок кондиціонера поруч із кліткою!
+        addB(rustyIronGeos, 0.58, 0.42, 0.28, wx + 0.88, floorY - 0.18, -3.88);
+      }
+    }
 
-    // === 2. КУТОВА НІЧНА РАМЕННА Й ІДЗАКАЯ «湾岸 深夜麺» (X: -2.6 .. +2.2) ===
-    addB(darkWallGeos, 4.4, 4.8, 3.8, -0.2, 2.55, -5.85);
-    addB(steelGeos, 4.65, 0.22, 4.05, -0.2, 5.02, -5.80);
-    // Світла тепла ніша прилавка раменної + червоні штори Noren!
-    addB(warmBulbGeos, 2.65, 1.65, 0.10, -0.55, 1.32, -3.92);
+    // Зелена будівельна сітка і бамбукові риштування на правому розі будинку (вічний ремонт азійських кварталів!)
+    const scaffMesh = new THREE.Mesh(
+      this.track(new THREE.PlaneGeometry(1.85, 4.4)),
+      this.track(
+        new THREE.MeshStandardMaterial({
+          color: 0x164e35,
+          transparent: true,
+          opacity: 0.72,
+          roughness: 0.9,
+          side: THREE.DoubleSide,
+        })
+      )
+    );
+    scaffMesh.position.set(3.35, 3.85, -3.52);
+    this.contentGroup.add(scaffMesh);
+
+    for (const bx of [2.5, 3.35, 4.15]) {
+      const poleV = new THREE.CylinderGeometry(0.032, 0.035, 4.8, 6);
+      poleV.translate(bx, 3.7, -3.48);
+      bambooScaffoldGeos.push(poleV);
+    }
+    for (const by of [2.2, 3.4, 4.6, 5.8]) {
+      const poleH = new THREE.CylinderGeometry(0.028, 0.028, 1.95, 6);
+      poleH.rotateZ(Math.PI / 2);
+      poleH.translate(3.35, by, -3.46);
+      bambooScaffoldGeos.push(poleH);
+    }
+
+    // Перший поверх Чайнатауну: нічна локшинна з відкритим чаном, пластиковими червоними/синіми табуретками на тротуарі та газовим балоном!
+    addB(warmWindowGeos, 3.1, 1.78, 0.10, -0.5, 1.28, -4.02);
     for (let ni = -1.5; ni <= 1.5; ni += 1) {
-      addB(redToolGeos, 0.56, 0.58, 0.04, -0.55 + ni * 0.64, 1.98, -3.72, -0.10);
+      addB(redPropGeos, 0.62, 0.52, 0.04, -0.5 + ni * 0.72, 1.98, -3.82, -0.10);
     }
-    // Підсвічений японський автомат з напоями Jihanki праворуч від раменної
-    const vendTex = this.track(createJdmVendingTexture(styleId, isVox));
-    const vendMat = this.track(
+    // Дешеві вуличні пластикові табуретки та складаний столик на тротуарі!
+    addB(rustyIronGeos, 0.68, 0.56, 0.68, -1.65, 0.44, -3.05);
+    for (const [sx, sz, arr] of [
+      [-2.18, -3.05, redPropGeos],
+      [-1.12, -2.98, bluePropGeos],
+      [-1.62, -2.56, redPropGeos],
+      [1.65, -3.35, redPropGeos],
+    ] as const) {
+      addB(arr, 0.28, 0.34, 0.28, sx, 0.32, sz, 0, sx);
+    }
+
+    // Потерті неонові та світлові вивіски Китаю / Підпільної Майстерні (з ефектом вигорілої лампи!)
+    const hideoutSignTex = this.track(
+      createWornSignTexture('改装车房 · UNDERGROUND WORKS', '#52f7dc', '#0b1418', true)
+    );
+    const hideoutSign = new THREE.Mesh(
+      this.track(new THREE.BoxGeometry(5.2, 0.52, 0.16)),
+      this.track(new THREE.MeshBasicMaterial({ map: hideoutSignTex }))
+    );
+    hideoutSign.position.set(-7.3, 3.72, -3.88);
+    this.contentGroup.add(hideoutSign);
+
+    const vertPawnTex = this.track(
+      createWornVerticalSignTexture('修车补胎', '24H', '#ff9d2e', '#1a120d')
+    );
+    const vertPawn = new THREE.Mesh(
+      this.track(new THREE.BoxGeometry(0.68, 2.75, 0.22)),
+      this.track(new THREE.MeshBasicMaterial({ map: vertPawnTex }))
+    );
+    vertPawn.position.set(-2.95, 4.15, -3.52);
+    this.contentGroup.add(vertPawn);
+
+    const noodleSignTex = this.track(
+      createWornSignTexture('重庆小面 · NIGHT MARKET NOODLES', '#fde047', '#3b1111', false)
+    );
+    const noodleSign = new THREE.Mesh(
+      this.track(new THREE.BoxGeometry(3.35, 0.54, 0.16)),
+      this.track(new THREE.MeshBasicMaterial({ map: noodleSignTex }))
+    );
+    noodleSign.position.set(-0.45, 2.48, -3.88);
+    this.contentGroup.add(noodleSign);
+
+    // Матеріали стін із рельєфними картами облупленої цегли й патьоків дощу!
+    const hideoutWallMaps = buildWeatheredWallMaps('#282524', 0.58);
+    const chinaWallMaps = buildWeatheredWallMaps('#32363c', 0.32);
+    this.track(hideoutWallMaps.map);
+    this.track(hideoutWallMaps.normalMap);
+    this.track(hideoutWallMaps.roughnessMap);
+    this.track(chinaWallMaps.map);
+    this.track(chinaWallMaps.normalMap);
+    this.track(chinaWallMaps.roughnessMap);
+
+    const brickWallMat = this.track(
       new THREE.MeshStandardMaterial({
-        map: vendTex,
-        emissiveMap: vendTex,
-        emissive: new THREE.Color(styleId === 'ashen_diorama' ? 0xffb36b : 0xffffff),
-        emissiveIntensity: styleId === 'ashen_diorama' ? 0.38 : 0.72,
-        roughness: 0.32,
+        map: hideoutWallMaps.map,
+        normalMap: hideoutWallMaps.normalMap,
+        roughnessMap: hideoutWallMaps.roughnessMap,
+        roughness: 0.92,
       })
     );
-    const vend = new THREE.Mesh(this.track(new THREE.BoxGeometry(0.92, 1.88, 0.66)), vendMat);
-    vend.position.set(1.42, 1.09, -3.62);
-    vend.castShadow = true;
-    this.contentGroup.add(vend);
-
-    // Світлові неонові вивіски вулиці (як у Tokyo Drift!)
-    const signGarageTex = this.track(
-      createBannerSignTexture('深夜工房 · HAN’S GARAGE · TUNING & NOS', '#4efce0', '#0a141c', isVox)
+    const chinaWallMat = this.track(
+      new THREE.MeshStandardMaterial({
+        map: chinaWallMaps.map,
+        normalMap: chinaWallMaps.normalMap,
+        roughnessMap: chinaWallMaps.roughnessMap,
+        roughness: 0.88,
+      })
     );
-    const signGarage = new THREE.Mesh(
-      this.track(new THREE.BoxGeometry(5.6, 0.54, 0.16)),
-      this.track(new THREE.MeshBasicMaterial({ map: signGarageTex }))
-    );
-    signGarage.position.set(-6.9, 3.68, -3.84);
-    this.contentGroup.add(signGarage);
-
-    const vertNeonTex = this.track(
-      createVerticalSignTexture('湾岸最速', 'WANGAN', '#ff9d2e', '#17110d', isVox)
-    );
-    const vertNeon = new THREE.Mesh(
-      this.track(new THREE.BoxGeometry(0.66, 2.55, 0.22)),
-      this.track(new THREE.MeshBasicMaterial({ map: vertNeonTex }))
-    );
-    vertNeon.position.set(-2.68, 4.15, -3.55);
-    this.contentGroup.add(vertNeon);
-
-    const ramenSignTex = this.track(
-      createBannerSignTexture('深夜拉麺 · SHIBUYA NOODLES', '#fde68a', '#2b1414', isVox)
-    );
-    const ramenSign = new THREE.Mesh(
-      this.track(new THREE.BoxGeometry(2.85, 0.52, 0.16)),
-      this.track(new THREE.MeshBasicMaterial({ map: ramenSignTex }))
-    );
-    ramenSign.position.set(-0.55, 2.58, -3.82);
-    this.contentGroup.add(ramenSign);
-
-    // Злиття геометрій гаража та ідзакаї
-    const wallTex = this.track(createGrimyTokyoTileTexture(isVox));
-    const wallMat = this.track(
-      new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.78, metalness: 0.12 })
-    );
-    const steelMat = this.track(
-      new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.42, metalness: 0.75 })
+    const rustyIronMat = this.track(
+      new THREE.MeshStandardMaterial({ color: 0x3b3532, roughness: 0.68, metalness: 0.62 })
     );
     const redMat = this.track(
-      new THREE.MeshStandardMaterial({ color: 0x991b1b, roughness: 0.48, metalness: 0.30 })
+      new THREE.MeshStandardMaterial({ color: 0x8c1d1d, roughness: 0.62, metalness: 0.18 })
     );
     const blueMat = this.track(
-      new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.44, metalness: 0.45 })
+      new THREE.MeshStandardMaterial({ color: 0x1e3a6e, roughness: 0.58, metalness: 0.25 })
     );
     const rubberMat = this.track(
-      new THREE.MeshStandardMaterial({ color: 0x11151d, roughness: 0.88 })
+      new THREE.MeshStandardMaterial({ color: 0x12151c, roughness: 0.90 })
+    );
+    const bambooMat = this.track(
+      new THREE.MeshStandardMaterial({ color: 0x7c6842, roughness: 0.85 })
     );
     const fluorMat = this.track(new THREE.MeshBasicMaterial({ color: preset.garageFluorescentHex }));
-    const warmWinTex = this.track(createWarmShopInteriorTexture(isVox));
+    const warmWinTex = this.track(createGrittyInteriorWindowTexture());
     const warmMat = this.track(new THREE.MeshBasicMaterial({ map: warmWinTex }));
 
-    const flush = (geos: THREE.BufferGeometry[], mat: THREE.Material, shadow = true) => {
-      if (geos.length === 0) return;
-      const mg = this.track(mergeGeometries(geos));
-      for (const g of geos) g.dispose();
-      const m = new THREE.Mesh(mg, mat);
-      m.castShadow = shadow;
-      m.receiveShadow = true;
-      this.contentGroup.add(m);
-    };
-
-    flush(darkWallGeos, wallMat);
-    flush(steelGeos, steelMat);
-    flush(redToolGeos, redMat);
-    flush(blueLiftGeos, blueMat);
-    flush(tireRubberGeos, rubberMat);
-    flush(fluorTubeGeos, fluorMat, false);
-    flush(warmBulbGeos, warmMat, false);
+    this.addMergedBatch(brickWallGeos, brickWallMat);
+    this.addMergedBatch(chinatownWallGeos, chinaWallMat);
+    this.addMergedBatch(rustyIronGeos, rustyIronMat);
+    this.addMergedBatch(redPropGeos, redMat);
+    this.addMergedBatch(bluePropGeos, blueMat);
+    this.addMergedBatch(tireRubberGeos, rubberMat);
+    this.addMergedBatch(bambooScaffoldGeos, bambooMat);
+    this.addMergedBatch(fluorTubeGeos, fluorMat, false);
+    this.addMergedBatch(warmWindowGeos, warmMat, false);
   }
 
-  private buildShutoOverpassAndPowerLines(styleId: ArtStyleId): void {
-    const isVox = styleId === 'micro_voxel';
+  private buildViaductContainerAndCables(styleId: ArtStyleId): void {
     const preset = ART_STYLE_PRESETS[styleId];
 
-    const concGeos: THREE.BufferGeometry[] = [];
+    // 1. ІРЖАВИЙ МОРСЬКИЙ КОНТЕЙНЕР HKG-40928 ПРАВОРУЧ БІЛЯ ПЕРЕЇЗДУ + СКЛАДСЬКІ ДЕРЕВА Й КАНЬЙОН!
+    const contMaps = buildCorrugatedRustMaps('#23384e');
+    this.track(contMaps.map);
+    this.track(contMaps.normalMap);
+    const contMat = this.track(
+      new THREE.MeshStandardMaterial({
+        map: contMaps.map,
+        normalMap: contMaps.normalMap,
+        roughness: 0.72,
+        metalness: 0.45,
+      })
+    );
+    const container = new THREE.Mesh(this.track(new THREE.BoxGeometry(5.6, 2.45, 2.35)), contMat);
+    container.position.set(10.6, 1.38, -5.85);
+    container.rotation.y = -0.24;
+    container.castShadow = true;
+    container.receiveShadow = true;
+    this.contentGroup.add(container);
+
+    // Другий верхній рудий іржавий контейнер зі зміщенням (як у портових доках Форсажу!)
+    const contMapsTop = buildCorrugatedRustMaps('#5c281e');
+    this.track(contMapsTop.map);
+    this.track(contMapsTop.normalMap);
+    const containerTop = new THREE.Mesh(
+      this.track(new THREE.BoxGeometry(5.6, 2.45, 2.35)),
+      this.track(
+        new THREE.MeshStandardMaterial({
+          map: contMapsTop.map,
+          normalMap: contMapsTop.normalMap,
+          roughness: 0.76,
+          metalness: 0.42,
+        })
+      )
+    );
+    containerTop.position.set(11.1, 3.82, -6.15);
+    containerTop.rotation.y = -0.18;
+    containerTop.castShadow = true;
+    this.contentGroup.add(containerTop);
+
+    // 2. Бетонна дворівнева естакада позаду + важкі жмути чорних азійських кабелів на стовпах!
+    const concMaps = buildWeatheredWallMaps('#2a2d34', 0.08);
+    this.track(concMaps.map);
+    this.track(concMaps.normalMap);
+    const concMat = this.track(
+      new THREE.MeshStandardMaterial({
+        map: concMaps.map,
+        normalMap: concMaps.normalMap,
+        roughness: 0.88,
+      })
+    );
+
+    const viaductGeos: THREE.BufferGeometry[] = [];
     const poleGeos: THREE.BufferGeometry[] = [];
     const wireGeos: THREE.BufferGeometry[] = [];
-    const lampBulbGeos: THREE.BufferGeometry[] = [];
+    const bulbGeos: THREE.BufferGeometry[] = [];
 
-    // 1. Бетонна естакада швидкісної траси Shuto Expressway на дальньому плані (Z = -11.4, висота 6.2 м)
-    const deck = new THREE.BoxGeometry(46, 0.88, 3.8);
-    deck.translate(0, 6.25, -11.4);
-    concGeos.push(deck);
+    const deck = new THREE.BoxGeometry(48, 0.95, 4.0);
+    deck.translate(0, 6.45, -11.2);
+    viaductGeos.push(deck);
+    const guard = new THREE.BoxGeometry(48, 0.62, 0.26);
+    guard.translate(0, 7.18, -9.35);
+    viaductGeos.push(guard);
 
-    const parapet = new THREE.BoxGeometry(46, 0.56, 0.24);
-    parapet.translate(0, 6.95, -9.62);
-    concGeos.push(parapet);
-
-    // Масивні бетонні бики-опори естакади
-    for (const px of [-12.5, 2.8, 14.2]) {
-      const pier = new THREE.BoxGeometry(1.35, 6.0, 1.35);
-      pier.translate(px, 3.0, -11.2);
-      concGeos.push(pier);
-      const capBeam = new THREE.BoxGeometry(2.4, 0.65, 3.4);
-      capBeam.translate(px, 5.75, -11.2);
-      concGeos.push(capBeam);
+    for (const px of [-12.2, 4.2, 15.2]) {
+      const pier = new THREE.BoxGeometry(1.45, 6.4, 1.45);
+      pier.translate(px, 3.2, -11.0);
+      viaductGeos.push(pier);
     }
 
-    // Вигнуті щогли вуличних натрієвих ліхтарів уздовж бордюру та естакади
-    for (const lx of [-9.2, 0.6, 8.4]) {
-      const pole = new THREE.CylinderGeometry(0.06, 0.10, 4.5, isVox ? 6 : 10);
-      pole.translate(lx, 2.35, -2.55);
-      poleGeos.push(pole);
-
-      const arm = new THREE.BoxGeometry(0.07, 0.07, 1.05);
+    // Щогли вуличних ліхтарів
+    for (const lx of [-9.4, 0.4, 8.8]) {
+      const p = new THREE.CylinderGeometry(0.06, 0.10, 4.6, 8);
+      p.translate(lx, 2.35, -2.52);
+      poleGeos.push(p);
+      const arm = new THREE.BoxGeometry(0.07, 0.07, 1.1);
       arm.rotateX(0.18);
-      arm.translate(lx, 4.55, -2.10);
+      arm.translate(lx, 4.62, -2.05);
       poleGeos.push(arm);
-
-      const cobraHead = new THREE.BoxGeometry(0.28, 0.09, 0.44);
-      cobraHead.translate(lx, 4.62, -1.62);
-      poleGeos.push(cobraHead);
-
-      const lens = new THREE.BoxGeometry(0.22, 0.05, 0.34);
-      lens.translate(lx, 4.57, -1.62);
-      lampBulbGeos.push(lens);
+      const bulb = new THREE.BoxGeometry(0.24, 0.06, 0.36);
+      bulb.translate(lx, 4.64, -1.55);
+      bulbGeos.push(bulb);
     }
 
-    // 2. Дерев'яно-бетонні стовпи електромереж Токіо з трансформаторами та провислими дротами!
-    const utilXs = [-11.6, 2.6, 13.8];
+    // Густе плетиво 6 провислих кабелів на бетонних стовпах (фірмовий силует вулиць Китаю та Азії!)
+    const utilXs = [-12.0, -3.1, 4.6, 13.8];
     for (const ux of utilXs) {
-      const uPole = new THREE.CylinderGeometry(0.09, 0.14, 7.6, 8);
-      uPole.translate(ux, 3.8, -3.15);
-      poleGeos.push(uPole);
-
-      // Дві траверси з ізоляторами + сірий бачок трансформатора
-      for (const cy of [6.3, 7.1]) {
-        const crossArm = new THREE.BoxGeometry(0.08, 0.08, 1.35);
-        crossArm.translate(ux, cy, -3.15);
-        poleGeos.push(crossArm);
+      const up = new THREE.CylinderGeometry(0.10, 0.15, 7.6, 8);
+      up.translate(ux, 3.8, -3.18);
+      viaductGeos.push(up);
+      for (const cy of [6.1, 6.9]) {
+        const arm = new THREE.BoxGeometry(0.09, 0.09, 1.45);
+        arm.translate(ux, cy, -3.18);
+        poleGeos.push(arm);
       }
-      const transformer = new THREE.CylinderGeometry(0.22, 0.22, 0.68, 10);
-      transformer.translate(ux + 0.24, 5.45, -3.15);
-      concGeos.push(transformer);
     }
-
-    // Справжні провислі 3D-лінії електропередач (Catenary Curves) через нічне небо!
     for (let seg = 0; seg < utilXs.length - 1; seg++) {
       const x0 = utilXs[seg];
       const x1 = utilXs[seg + 1];
       for (const [wy, wz, sag] of [
-        [7.12, -2.65, 0.42],
-        [7.12, -3.62, 0.46],
-        [6.32, -2.85, 0.55],
+        [6.92, -2.65, 0.38],
+        [6.90, -3.05, 0.46],
+        [6.88, -3.55, 0.42],
+        [6.12, -2.80, 0.58],
+        [6.08, -3.35, 0.66],
       ]) {
-        const curvePts: THREE.Vector3[] = [];
-        for (let s = 0; s <= 12; s++) {
-          const t = s / 12;
-          const xx = x0 + (x1 - x0) * t;
-          const yy = wy - Math.sin(t * Math.PI) * sag;
-          curvePts.push(new THREE.Vector3(xx, yy, wz));
+        const pts: THREE.Vector3[] = [];
+        for (let s = 0; s <= 10; s++) {
+          const t = s / 10;
+          pts.push(new THREE.Vector3(x0 + (x1 - x0) * t, wy - Math.sin(t * Math.PI) * sag, wz));
         }
-        const curve = new THREE.CatmullRomCurve3(curvePts);
-        const tube = new THREE.TubeGeometry(curve, 12, 0.016, 4, false);
-        wireGeos.push(tube);
+        wireGeos.push(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 10, 0.016, 4, false));
       }
     }
 
-    const concMat = this.track(
-      new THREE.MeshStandardMaterial({ color: 0x282e3a, roughness: 0.85, metalness: 0.08 })
-    );
     const poleMat = this.track(
-      new THREE.MeshStandardMaterial({ color: 0x1c212b, roughness: 0.58, metalness: 0.65 })
+      new THREE.MeshStandardMaterial({ color: 0x22262e, roughness: 0.65, metalness: 0.60 })
     );
-    const wireMat = this.track(new THREE.MeshBasicMaterial({ color: 0x07090e }));
+    const wireMat = this.track(new THREE.MeshBasicMaterial({ color: 0x06080c }));
     const bulbMat = this.track(new THREE.MeshBasicMaterial({ color: preset.lanternHex }));
 
-    const flush = (geos: THREE.BufferGeometry[], mat: THREE.Material, cast = true) => {
-      if (geos.length === 0) return;
-      const mg = this.track(mergeGeometries(geos));
-      for (const g of geos) g.dispose();
-      const m = new THREE.Mesh(mg, mat);
-      m.castShadow = cast;
-      m.receiveShadow = true;
-      this.contentGroup.add(m);
-    };
-
-    flush(concGeos, concMat);
-    flush(poleGeos, poleMat);
-    flush(wireGeos, wireMat, false);
-    flush(lampBulbGeos, bulbMat, false);
+    this.addMergedBatch(viaductGeos, concMat, true);
+    this.addMergedBatch(poleGeos, poleMat, true);
+    this.addMergedBatch(wireGeos, wireMat, false);
+    this.addMergedBatch(bulbGeos, bulbMat, false);
   }
 
-  private buildCountryClubAndBranchingTrees(styleId: ArtStyleId): void {
-    const isVox = styleId === 'micro_voxel';
-
-    // 1. В'їзд до заміського Hakone Country Club праворуч (X: +3.0 .. +18.0, Z: -9.8 .. -2.7)
-    const turfTex = this.track(createGolfFairwayStripes(isVox));
-    const turfMat = this.track(
-      new THREE.MeshStandardMaterial({ map: turfTex, roughness: 0.86, metalness: 0.02 })
-    );
-    const turf = new THREE.Mesh(this.track(new THREE.BoxGeometry(16, 0.22, 7.2)), turfMat);
-    turf.position.set(10.8, 0.16, -6.2);
-    turf.receiveShadow = true;
-    this.contentGroup.add(turf);
-
-    // Органічний піщаний бункер + грін із прапорцем №5
-    const sandGeo = new THREE.CylinderGeometry(1.45, 1.6, 0.08, isVox ? 8 : 20);
-    sandGeo.scale(1.25, 1, 0.68);
-    const sandMat = this.track(
-      new THREE.MeshStandardMaterial({ color: 0x9e8c6c, roughness: 0.92 })
-    );
-    const sand = new THREE.Mesh(this.track(sandGeo), sandMat);
-    sand.position.set(6.2, 0.25, -4.85);
-    sand.receiveShadow = true;
-    this.contentGroup.add(sand);
-
-    const greenGeo = new THREE.CylinderGeometry(1.9, 2.05, 0.10, isVox ? 10 : 24);
-    greenGeo.scale(1.18, 1, 0.76);
-    const greenMat = this.track(
-      new THREE.MeshStandardMaterial({ color: 0x1e3f2d, roughness: 0.78 })
-    );
-    const green = new THREE.Mesh(this.track(greenGeo), greenMat);
-    green.position.set(9.4, 0.26, -5.35);
-    green.receiveShadow = true;
-    this.contentGroup.add(green);
-
-    // Білий дерев'яний паркан гольф-клубу з кам'яними тумбами й флагштоком
-    const fenceGeos: THREE.BufferGeometry[] = [];
-    const stoneGeos: THREE.BufferGeometry[] = [];
-
-    for (const sx of [3.2, 14.8]) {
-      const col = new THREE.BoxGeometry(0.58, 1.24, 0.58);
-      col.translate(sx, 0.75, -2.85);
-      stoneGeos.push(col);
-    }
-    for (let fx = 3.7; fx <= 14.3; fx += 1.5) {
-      const p = new THREE.BoxGeometry(0.10, 0.80, 0.10);
-      p.translate(fx, 0.54, -2.85);
-      fenceGeos.push(p);
-    }
-    const r1 = new THREE.BoxGeometry(11.2, 0.075, 0.05);
-    r1.translate(9.0, 0.80, -2.85);
-    fenceGeos.push(r1);
-    const r2 = new THREE.BoxGeometry(11.2, 0.075, 0.05);
-    r2.translate(9.0, 0.48, -2.85);
-    fenceGeos.push(r2);
-
-    const flagPole = new THREE.CylinderGeometry(0.022, 0.022, 1.9, 8);
-    flagPole.translate(9.5, 1.22, -5.35);
-    fenceGeos.push(flagPole);
-
-    const flag = new THREE.Mesh(
-      this.track(new THREE.BoxGeometry(0.48, 0.28, 0.025)),
-      this.track(new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.6 }))
-    );
-    flag.position.set(9.75, 2.02, -5.35);
-    this.contentGroup.add(flag);
-
-    const stoneMat = this.track(new THREE.MeshStandardMaterial({ color: 0x333946, roughness: 0.84 }));
-    const whiteFenceMat = this.track(new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.62 }));
-
-    const mStone = this.track(mergeGeometries(stoneGeos));
-    for (const g of stoneGeos) g.dispose();
-    this.contentGroup.add(new THREE.Mesh(mStone, stoneMat));
-
-    const mFence = this.track(mergeGeometries(fenceGeos));
-    for (const g of fenceGeos) g.dispose();
-    const fMesh = new THREE.Mesh(mFence, whiteFenceMat);
-    fMesh.castShadow = true;
-    this.contentGroup.add(fMesh);
-
-    // 2. СПРАВЖНІ РОЗЛОГІ ГІЛЛЯСТІ ДЕРЕВА (стовбур + розгалужені гілки + хмари листя — ЖОДНИХ примітивних конусів!)
-    const barkGeos: THREE.BufferGeometry[] = [];
-    const darkFoliageGeos: THREE.BufferGeometry[] = [];
-    const crimsonMapleGeos: THREE.BufferGeometry[] = [];
-
-    const addGnarledBranchTree = (
-      tx: number,
-      tz: number,
-      scale: number,
-      targetLeaves: THREE.BufferGeometry[]
-    ) => {
-      // Звивистий стовбур під природним нахилом
-      const trunk = new THREE.CylinderGeometry(0.11 * scale, 0.21 * scale, 2.1 * scale, isVox ? 6 : 9);
-      trunk.rotateZ(0.08);
-      trunk.translate(tx, 1.05 * scale, tz);
-      barkGeos.push(trunk);
-
-      const branches: Array<[number, number, number, number, number, number]> = [
-        [-0.55, 2.35, 0.22, 0.48, 0.15, 0.92],
-        [0.62, 2.45, -0.24, -0.52, -0.18, 0.98],
-        [0.08, 2.95, 0.35, 0.12, 0.38, 0.86],
-        [-0.32, 3.15, -0.32, 0.28, -0.32, 0.82],
-        [0.28, 3.45, 0.05, -0.20, 0.08, 0.78],
-      ];
-
-      for (const [bx, by, bz, rz, rx, rad] of branches) {
-        const limb = new THREE.CylinderGeometry(0.045 * scale, 0.085 * scale, 1.25 * scale, 6);
-        limb.rotateZ(rz);
-        limb.rotateX(rx);
-        limb.translate(tx + bx * 0.55 * scale, (by - 0.45) * scale, tz + bz * 0.55 * scale);
-        barkGeos.push(limb);
-
-        if (isVox) {
-          const vLeaf = new THREE.BoxGeometry(rad * 1.45 * scale, rad * 0.82 * scale, rad * 1.45 * scale);
-          vLeaf.translate(tx + bx * scale, by * scale, tz + bz * scale);
-          targetLeaves.push(vLeaf);
-        } else {
-          const canopy = new THREE.IcosahedronGeometry(rad * scale, 1);
-          canopy.scale(1.22, 0.68, 1.15); // природна горизонтальна подушка японської сосни / клена Бонсай!
-          canopy.translate(tx + bx * scale, by * scale, tz + bz * scale);
-          targetLeaves.push(canopy);
-        }
-      }
-    };
-
-    addGnarledBranchTree(4.6, -7.2, 1.25, darkFoliageGeos);
-    addGnarledBranchTree(8.2, -7.8, 1.38, darkFoliageGeos);
-    addGnarledBranchTree(12.0, -7.1, 1.20, darkFoliageGeos);
-    addGnarledBranchTree(2.7, -4.3, 0.95, crimsonMapleGeos);
-    addGnarledBranchTree(-11.8, -4.4, 1.02, crimsonMapleGeos);
-
-    const barkMat = this.track(new THREE.MeshStandardMaterial({ color: 0x231a16, roughness: 0.92 }));
-    const pineLeafMat = this.track(
-      new THREE.MeshStandardMaterial({ color: 0x162b22, roughness: 0.84 })
-    );
-    const mapleLeafMat = this.track(
-      new THREE.MeshStandardMaterial({ color: 0x7c2822, roughness: 0.80 })
-    );
-
-    for (const [geos, mat] of [
-      [barkGeos, barkMat],
-      [darkFoliageGeos, pineLeafMat],
-      [crimsonMapleGeos, mapleLeafMat],
-    ] as const) {
-      if (geos.length === 0) continue;
-      const mg = this.track(mergeGeometries(geos));
-      for (const g of geos) g.dispose();
-      const m = new THREE.Mesh(mg, mat);
-      m.castShadow = true;
-      m.receiveShadow = true;
-      this.contentGroup.add(m);
-    }
-  }
-
-  private buildFiveCarLineup(styleId: ArtStyleId): void {
+  private buildFiveBattleCarLineup(styleId: ArtStyleId): void {
     this.slots = [];
     this.carGroups = [];
     const preset = ART_STYLE_PRESETS[styleId];
 
-    // Просторе віялове шикування 5 довгих (4.3–5.1 м) авто у класичній позі нічної сходки (Daikoku PA Meet!)
     const configs: Array<{
       x: number;
       z: number;
@@ -677,61 +720,61 @@ export class StyleLabStage {
       tuning: TuningConfig;
     }> = [
       {
-        x: -7.9,
+        x: -7.95,
         z: 1.55,
-        yaw: Math.PI - 0.58,
+        yaw: Math.PI - 0.56,
         tuning: {
           carIndex: 0, // Hachi-Roku 86
           engineLevel: 3,
           aeroStage: 1,
           suspension: 'stance',
-          paintIndex: 3, // Panda White
+          paintIndex: 3,
           neonIndex: 0,
-          rimIndex: 0, // Bronze Watanabe
+          rimIndex: 0,
           liveryIndex: 1,
         },
       },
       {
         x: -3.95,
         z: 0.92,
-        yaw: Math.PI - 0.52,
+        yaw: Math.PI - 0.50,
         tuning: {
           carIndex: 1, // Tokyo Silvia S15
           engineLevel: 4,
           aeroStage: 3,
           suspension: 'stance',
-          paintIndex: 0, // VeilSide Candy Orange
-          neonIndex: 1, // Tokyo Cyan Underglow!
+          paintIndex: 0,
+          neonIndex: 1,
           rimIndex: 0,
-          liveryIndex: 2, // VeilSide
+          liveryIndex: 2,
         },
       },
       {
         x: 0.05,
         z: 0.58,
-        yaw: Math.PI - 0.46,
+        yaw: Math.PI - 0.44,
         tuning: {
           carIndex: 2, // Dom's Charger 70
           engineLevel: 5,
           aeroStage: 1,
           suspension: 'street',
-          paintIndex: 4, // Onyx Black
-          neonIndex: 5, // Warm Amber
-          rimIndex: 1, // Chrome Lip
-          liveryIndex: 0, // Чистий чорний мускул-кар Домініка!
+          paintIndex: 4,
+          neonIndex: 5,
+          rimIndex: 1,
+          liveryIndex: 0,
         },
       },
       {
         x: 4.15,
         z: 0.92,
-        yaw: Math.PI - 0.40,
+        yaw: Math.PI - 0.38,
         tuning: {
           carIndex: 3, // Baja Raid 4x4
           engineLevel: 4,
           aeroStage: 2,
           suspension: 'rally',
-          paintIndex: 7, // Millennium Jade
-          neonIndex: 2, // F&F Lime
+          paintIndex: 7,
+          neonIndex: 2,
           rimIndex: 0,
           liveryIndex: 0,
         },
@@ -739,16 +782,16 @@ export class StyleLabStage {
       {
         x: 8.15,
         z: 1.55,
-        yaw: Math.PI - 0.34,
+        yaw: Math.PI - 0.32,
         tuning: {
           carIndex: 4, // Skyline GT-34
           engineLevel: 5,
           aeroStage: 3,
           suspension: 'stance',
-          paintIndex: 1, // Bayside Blue
-          neonIndex: 1, // Cyan / Blue Underglow (як у Браяна в 2 Fast 2 Furious!)
-          rimIndex: 1, // Chrome / Silver
-          liveryIndex: 3, // Подвійні GT-смуги Браяна О'Коннера на R34!!
+          paintIndex: 1,
+          neonIndex: 1,
+          rimIndex: 1,
+          liveryIndex: 3,
         },
       },
     ];
@@ -766,7 +809,7 @@ export class StyleLabStage {
     const beamMat = this.track(
       new THREE.MeshBasicMaterial({
         map: beamTex,
-        color: styleId === 'ashen_diorama' ? 0xffe0a8 : 0xcffafe,
+        color: styleId === 'se7en_grunge' ? 0xffd591 : 0xcffafe,
         transparent: true,
         opacity: 0.22,
         blending: THREE.AdditiveBlending,
@@ -799,20 +842,19 @@ export class StyleLabStage {
       sh.scale.set(spec.width / 1.85, spec.length / 4.6, 1);
       carGroup.add(sh);
 
-      // Неонова лампа під днищем у стилі старого Форсажу (відбивається на мокрому асфальті!)
       if (preset.showUnderglow && neon.intensity > 0.01) {
         const ugMat = this.track(
           new THREE.MeshBasicMaterial({
             map: underglowTex,
             color: neon.hex,
             transparent: true,
-            opacity: 0.34,
+            opacity: styleId === 'street_graphic' ? 0.38 : 0.30,
             blending: THREE.AdditiveBlending,
             depthWrite: false,
           })
         );
         const ug = new THREE.Mesh(
-          this.track(new THREE.PlaneGeometry(spec.width * 1.45, spec.length * 1.08)),
+          this.track(new THREE.PlaneGeometry(spec.width * 1.42, spec.length * 1.05)),
           ugMat
         );
         ug.rotation.x = -Math.PI / 2;
@@ -825,19 +867,18 @@ export class StyleLabStage {
       beam.position.set(0, 0.026, -spec.length * 0.5 - 4.4);
       carGroup.add(beam);
 
-      // Горизонтальні кінематографічні анаморфні бліки лінз (Anamorphic Lens Streaks 35mm!) на фарах у стилі Форсажу!
-      if (styleId === 'tokyo_2003') {
+      if (styleId === 'gritty_35mm' || styleId === 'street_graphic') {
         const flareMat = this.track(
           new THREE.MeshBasicMaterial({
             map: anamorphicTex,
             color: spec.id === 'charger' || spec.id === 'ae86' ? 0xffd580 : 0x7dd3fc,
             transparent: true,
-            opacity: 0.62,
+            opacity: styleId === 'street_graphic' ? 0.72 : 0.50,
             blending: THREE.AdditiveBlending,
             depthWrite: false,
           })
         );
-        const flare = new THREE.Mesh(this.track(new THREE.PlaneGeometry(2.6, 0.22)), flareMat);
+        const flare = new THREE.Mesh(this.track(new THREE.PlaneGeometry(2.5, 0.20)), flareMat);
         flare.position.set(0, 0.34, -spec.length * 0.5 - 0.12);
         flare.rotation.y = Math.PI;
         carGroup.add(flare);
@@ -862,97 +903,7 @@ export class StyleLabStage {
   }
 }
 
-/* ================= АВТОРСЬКІ ТЕКСТУРИ МІСТА, МОКРОГО АСФАЛЬТУ ТА АНАМОРФНИХ БЛІКІВ ================= */
-
-function createTokyoWetAsphaltTexture(voxMode: boolean): THREE.CanvasTexture {
-  const W = voxMode ? 256 : 512;
-  const H = voxMode ? 256 : 512;
-  const c = document.createElement('canvas');
-  c.width = W;
-  c.height = H;
-  const ctx = c.getContext('2d')!;
-
-  ctx.fillStyle = '#0e1218';
-  ctx.fillRect(0, 0, W, H);
-
-  for (let i = 0; i < (voxMode ? 3500 : 12000); i++) {
-    const px = Math.floor(Math.abs(Math.sin(i * 12.9898) * 43758.5453 % 1) * W);
-    const py = Math.floor(Math.abs(Math.sin(i * 78.233) * 19283.412 % 1) * H);
-    ctx.fillStyle = i % 3 === 0 ? 'rgba(148,163,184,0.045)' : 'rgba(0,0,0,0.22)';
-    ctx.fillRect(px, py, 2, 2);
-  }
-
-  // Чорні дуги дрифтових слідів шин по перехрестю!
-  ctx.strokeStyle = 'rgba(4, 6, 10, 0.55)';
-  ctx.lineWidth = Math.max(3, W * 0.014);
-  ctx.beginPath();
-  ctx.arc(W * 0.25, H * 0.85, W * 0.48, -Math.PI * 0.42, -Math.PI * 0.08);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(W * 0.25, H * 0.88, W * 0.44, -Math.PI * 0.42, -Math.PI * 0.08);
-  ctx.stroke();
-
-  // Жовта узбічна лінія Токіо + білі пунктири + дорожній напис «止まれ» (STOP)!
-  ctx.fillStyle = 'rgba(234, 179, 8, 0.52)';
-  ctx.fillRect(0, Math.floor(H * 0.24), W, Math.max(2, Math.floor(H * 0.010)));
-
-  ctx.fillStyle = 'rgba(226, 232, 240, 0.44)';
-  for (let dx = 16; dx < W; dx += Math.floor(W / 6)) {
-    ctx.fillRect(dx, Math.floor(H * 0.62), Math.floor(W / 11), Math.max(3, Math.floor(H * 0.014)));
-  }
-
-  if (!voxMode) {
-    ctx.save();
-    ctx.translate(W * 0.16, H * 0.54);
-    ctx.scale(1.0, 1.55);
-    ctx.fillStyle = 'rgba(226, 232, 240, 0.30)';
-    ctx.font = 'bold 24px sans-serif';
-    ctx.fillText('止まれ', 0, 0);
-    ctx.restore();
-  }
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function createWetAsphaltRoughnessMap(voxMode: boolean): THREE.CanvasTexture {
-  const S = voxMode ? 128 : 256;
-  const c = document.createElement('canvas');
-  c.width = S;
-  c.height = S;
-  const ctx = c.getContext('2d')!;
-
-  // Сірий = напіввологий асфальт (~0.48), темні плями = дзеркальні калюжі (~0.06)!
-  ctx.fillStyle = '#787878';
-  ctx.fillRect(0, 0, S, S);
-
-  const puddles: Array<[number, number, number, number]> = [
-    [0.32, 0.52, 0.26, 0.14],
-    [0.64, 0.56, 0.28, 0.13],
-    [0.48, 0.38, 0.22, 0.10],
-  ];
-  for (const [ux, uy, rx, ry] of puddles) {
-    ctx.save();
-    ctx.translate(ux * S, uy * S);
-    ctx.scale(1, ry / rx);
-    const g = ctx.createRadialGradient(0, 0, 4, 0, 0, rx * S);
-    g.addColorStop(0, '#0d0d0d');
-    g.addColorStop(0.75, '#1e1e1e');
-    g.addColorStop(1, 'rgba(120,120,120,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(0, 0, rx * S, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.needsUpdate = true;
-  return tex;
-}
+/* ================= ДОПОМІЖНІ ПОТЕРТІ ВИВІСКИ ТА ВІТРИНИ ================= */
 
 function createAnamorphicStreakTexture(): THREE.CanvasTexture {
   const W = 256;
@@ -968,7 +919,6 @@ function createAnamorphicStreakTexture(): THREE.CanvasTexture {
   hGrad.addColorStop(0.5, 'rgba(255,255,255,1)');
   hGrad.addColorStop(0.65, 'rgba(255,255,255,0.45)');
   hGrad.addColorStop(1, 'rgba(255,255,255,0)');
-
   ctx.fillStyle = hGrad;
   ctx.fillRect(0, 12, W, 8);
 
@@ -985,159 +935,26 @@ function createAnamorphicStreakTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createSidewalkConcreteTexture(voxMode: boolean): THREE.CanvasTexture {
-  const S = voxMode ? 128 : 256;
-  const c = document.createElement('canvas');
-  c.width = S;
-  c.height = S;
-  const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#1f242e';
-  ctx.fillRect(0, 0, S, S);
-  ctx.strokeStyle = 'rgba(8, 10, 15, 0.55)';
-  ctx.lineWidth = 2;
-  for (let i = 0; i <= S; i += 32) {
-    ctx.beginPath();
-    ctx.moveTo(i, 0);
-    ctx.lineTo(i, S);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(0, i);
-    ctx.lineTo(S, i);
-    ctx.stroke();
-  }
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(8, 2);
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function createGrimyTokyoTileTexture(voxMode: boolean): THREE.CanvasTexture {
-  const S = voxMode ? 128 : 256;
-  const c = document.createElement('canvas');
-  c.width = S;
-  c.height = S;
-  const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#1f232c';
-  ctx.fillRect(0, 0, S, S);
-
-  ctx.fillStyle = '#181b22';
-  for (let y = 0; y < S; y += 16) {
-    ctx.fillRect(0, y, S, 2);
-    for (let x = ((y / 16) % 2) * 16; x < S; x += 32) {
-      ctx.fillRect(x, y, 2, 16);
-    }
-  }
-  // Атмосферні патьоки дощу зверху вниз
-  const grime = ctx.createLinearGradient(0, 0, 0, S);
-  grime.addColorStop(0, 'rgba(0,0,0,0.35)');
-  grime.addColorStop(0.5, 'rgba(0,0,0,0)');
-  grime.addColorStop(1, 'rgba(0,0,0,0.42)');
-  ctx.fillStyle = grime;
-  ctx.fillRect(0, 0, S, S);
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(4, 3);
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function createHazardStripeTexture(voxMode: boolean): THREE.CanvasTexture {
-  const S = voxMode ? 64 : 128;
-  const c = document.createElement('canvas');
-  c.width = S;
-  c.height = S;
-  const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#d99b1e';
-  ctx.fillRect(0, 0, S, S);
-  ctx.fillStyle = '#14161c';
-  for (let i = -S; i < S * 2; i += 24) {
-    ctx.beginPath();
-    ctx.moveTo(i, 0);
-    ctx.lineTo(i + 12, 0);
-    ctx.lineTo(i - S + 12, S);
-    ctx.lineTo(i - S, S);
-    ctx.closePath();
-    ctx.fill();
-  }
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function createGolfFairwayStripes(voxMode: boolean): THREE.CanvasTexture {
-  const S = voxMode ? 64 : 128;
-  const c = document.createElement('canvas');
-  c.width = S;
-  c.height = S;
-  const ctx = c.getContext('2d')!;
-  for (let i = 0; i < 8; i++) {
-    ctx.fillStyle = i % 2 === 0 ? '#182e23' : '#1d382a';
-    ctx.fillRect((i * S) / 8, 0, S / 8, S);
-  }
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(3, 2);
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function createWarmShopInteriorTexture(voxMode: boolean): THREE.CanvasTexture {
-  const S = voxMode ? 64 : 128;
+function createGrittyInteriorWindowTexture(): THREE.CanvasTexture {
+  const S = 128;
   const c = document.createElement('canvas');
   c.width = S;
   c.height = S;
   const ctx = c.getContext('2d')!;
   const grad = ctx.createLinearGradient(0, 0, 0, S);
-  grad.addColorStop(0, '#ffcf80');
-  grad.addColorStop(0.6, '#c86d28');
-  grad.addColorStop(1, '#3b1c0e');
+  grad.addColorStop(0, '#f5c276');
+  grad.addColorStop(0.55, '#b86224');
+  grad.addColorStop(1, '#2b160c');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, S, S);
 
-  ctx.fillStyle = '#161210';
-  ctx.fillRect(0, Math.floor(S * 0.66), S, Math.floor(S * 0.34));
-  ctx.fillStyle = '#fffbeb';
-  ctx.fillRect(Math.floor(S * 0.24), Math.floor(S * 0.16), Math.floor(S * 0.16), Math.floor(S * 0.10));
-  ctx.fillRect(Math.floor(S * 0.62), Math.floor(S * 0.16), Math.floor(S * 0.16), Math.floor(S * 0.10));
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function createJdmVendingTexture(styleId: ArtStyleId, voxMode: boolean): THREE.CanvasTexture {
-  const W = voxMode ? 32 : 64;
-  const H = voxMode ? 64 : 128;
-  const c = document.createElement('canvas');
-  c.width = W;
-  c.height = H;
-  const ctx = c.getContext('2d')!;
-
-  const dark = styleId === 'ashen_diorama';
-  ctx.fillStyle = dark ? '#222630' : '#1e293b';
-  ctx.fillRect(0, 0, W, H);
-  ctx.fillStyle = dark ? '#ffdfa8' : '#e0f2fe';
-  ctx.fillRect(Math.floor(W * 0.12), Math.floor(H * 0.08), Math.floor(W * 0.76), Math.floor(H * 0.48));
-
-  const cols = ['#ef4444', '#38bdf8', '#4ade80', '#f59e0b'];
-  for (let r = 0; r < 3; r++) {
-    for (let k = 0; k < 4; k++) {
-      ctx.fillStyle = cols[(r + k) % 4];
-      ctx.fillRect(Math.floor(W * (0.17 + k * 0.16)), Math.floor(H * (0.12 + r * 0.14)), 6, 10);
-    }
+  // Жалюзі й бруд по краях старих вікон Чайнатауну
+  ctx.fillStyle = 'rgba(18, 14, 12, 0.42)';
+  for (let y = 0; y < S * 0.45; y += 8) {
+    ctx.fillRect(0, y, S, 3);
   }
-  ctx.fillStyle = '#090d16';
-  ctx.fillRect(Math.floor(W * 0.16), Math.floor(H * 0.72), Math.floor(W * 0.68), Math.floor(H * 0.15));
+  ctx.fillStyle = '#141110';
+  ctx.fillRect(0, Math.floor(S * 0.68), S, Math.floor(S * 0.32));
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -1145,49 +962,14 @@ function createJdmVendingTexture(styleId: ArtStyleId, voxMode: boolean): THREE.C
   return tex;
 }
 
-function createVerticalSignTexture(
-  kanji: string,
-  sub: string,
-  fg: string,
-  bg: string,
-  voxMode: boolean
-): THREE.CanvasTexture {
-  const W = voxMode ? 64 : 128;
-  const H = voxMode ? 192 : 384;
-  const c = document.createElement('canvas');
-  c.width = W;
-  c.height = H;
-  const ctx = c.getContext('2d')!;
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, W, H);
-  ctx.strokeStyle = fg;
-  ctx.lineWidth = 6;
-  ctx.strokeRect(5, 5, W - 10, H - 10);
-
-  ctx.fillStyle = fg;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.font = `bold ${Math.floor(W * 0.44)}px sans-serif`;
-  Array.from(kanji).forEach((ch, idx) => {
-    ctx.fillText(ch, W * 0.5, H * (0.16 + idx * 0.18));
-  });
-  ctx.font = `bold ${Math.floor(W * 0.18)}px sans-serif`;
-  ctx.fillText(sub, W * 0.5, H * 0.90);
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function createBannerSignTexture(
+function createWornSignTexture(
   text: string,
   fg: string,
   bg: string,
-  voxMode: boolean
+  burntSpot: boolean
 ): THREE.CanvasTexture {
-  const W = voxMode ? 256 : 512;
-  const H = voxMode ? 32 : 64;
+  const W = 512;
+  const H = 64;
   const c = document.createElement('canvas');
   c.width = W;
   c.height = H;
@@ -1195,14 +977,60 @@ function createBannerSignTexture(
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, W, H);
   ctx.strokeStyle = fg;
-  ctx.lineWidth = 4;
+  ctx.lineWidth = 3.5;
   ctx.strokeRect(3, 3, W - 6, H - 6);
 
   ctx.fillStyle = fg;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = `bold ${Math.floor(H * 0.34)}px sans-serif`;
+  ctx.font = `bold ${Math.floor(H * 0.35)}px sans-serif`;
   ctx.fillText(text, W * 0.5, H * 0.53);
+
+  // Темна пляма перегорілої лампи всередині старого світлового короба й патьоки пилу!
+  if (burntSpot) {
+    const dead = ctx.createRadialGradient(W * 0.72, H * 0.5, 4, W * 0.72, H * 0.5, 58);
+    dead.addColorStop(0, 'rgba(8, 10, 14, 0.78)');
+    dead.addColorStop(1, 'rgba(8, 10, 14, 0)');
+    ctx.fillStyle = dead;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createWornVerticalSignTexture(
+  kanji: string,
+  sub: string,
+  fg: string,
+  bg: string
+): THREE.CanvasTexture {
+  const W = 128;
+  const H = 384;
+  const c = document.createElement('canvas');
+  c.width = W;
+  c.height = H;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = fg;
+  ctx.lineWidth = 5;
+  ctx.strokeRect(5, 5, W - 10, H - 10);
+
+  ctx.fillStyle = fg;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `bold ${Math.floor(W * 0.42)}px sans-serif`;
+  Array.from(kanji).forEach((ch, idx) => {
+    // Другий ієрогліф тьмяніший — ефект напівзгаслої неонової трубки!
+    ctx.globalAlpha = idx === 2 ? 0.35 : 1.0;
+    ctx.fillText(ch, W * 0.5, H * (0.16 + idx * 0.18));
+  });
+  ctx.globalAlpha = 1.0;
+  ctx.font = `bold ${Math.floor(W * 0.20)}px sans-serif`;
+  ctx.fillText(sub, W * 0.5, H * 0.90);
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;

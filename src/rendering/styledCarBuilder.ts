@@ -11,6 +11,7 @@ import {
   TuningConfig,
 } from '../vehicles/carCatalog';
 import { ART_STYLE_PRESETS, ArtStyleId } from './artStyles';
+import { fbm2, heightFieldToNormalTexture } from './grimeMaterials';
 
 export interface BuiltStyledCar {
   bodyMeshes: THREE.Mesh[];
@@ -49,9 +50,6 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
  *   (ковші, кермо, підсвічені прилади Defi, каркас безпеки), труби інтеркулера, японські номери й розвал дисків!
  */
 export function buildStyledCar(tuning: TuningConfig, styleId: ArtStyleId): BuiltStyledCar {
-  if (styleId === 'micro_voxel') {
-    return buildAdultMicroVoxelCar(tuning, styleId);
-  }
   return buildCurvedLoftedCar(tuning, styleId);
 }
 
@@ -286,6 +284,7 @@ function buildCurvedLoftedCar(tuning: TuningConfig, styleId: ArtStyleId): BuiltS
 
   const glassPos: number[] = [];
   const glassNrm: number[] = [];
+  const glassUv: number[] = [];
 
   const fullUVWidth = W + wideBonus + 0.08;
   const emitVert = (
@@ -357,6 +356,12 @@ function buildCurvedLoftedCar(tuning: TuningConfig, styleId: ArtStyleId): BuiltS
       if (isWindowQuad) {
         for (const vi of [a, b, c, a, c, d]) {
           emitVert(glassPos, glassNrm, null, vi, 0.016);
+          const gx = rawPos[vi * 3];
+          const gz = rawPos[vi * 3 + 2];
+          glassUv.push(
+            Math.max(0.02, Math.min(0.98, gx / (W * 0.78) + 0.5)),
+            Math.max(0.02, Math.min(0.98, 1.0 - (gz - cabZStart) / Math.max(0.3, windshieldTopZ - cabZStart)))
+          );
         }
       } else {
         for (const vi of [a, b, c, a, c, d]) {
@@ -383,6 +388,7 @@ function buildCurvedLoftedCar(tuning: TuningConfig, styleId: ArtStyleId): BuiltS
   const glassLoftGeo = new THREE.BufferGeometry();
   glassLoftGeo.setAttribute('position', new THREE.Float32BufferAttribute(glassPos, 3));
   glassLoftGeo.setAttribute('normal', new THREE.Float32BufferAttribute(glassNrm, 3));
+  glassLoftGeo.setAttribute('uv', new THREE.Float32BufferAttribute(glassUv, 2));
 
   const bodyGeos: THREE.BufferGeometry[] = [bodyLoftGeo];
   const darkTrimGeos: THREE.BufferGeometry[] = [];
@@ -773,81 +779,68 @@ function buildCurvedLoftedCar(tuning: TuningConfig, styleId: ArtStyleId): BuiltS
     }
   }
 
-  // 8. МАТЕРІАЛИ КУЗОВА (35мм Цукровий Перламутр / Dark Souls Лак / Anime Toon + Тушевий Контур)
-  const atlasTex = buildRichCarSkinAtlas(spec, bodyCol, accentCol, livery, tuning);
-  disposables.push(atlasTex);
+  // 8. МАТЕРІАЛИ КУЗОВА З РЕЛЬЄФНИМИ ПОТЕРТОСТЯМИ, НАГАРОМ ВИХЛОПУ, СЛІДАМИ ГУМИ Й ДУГОЮ ДВІРНИКІВ НА СКЛІ!
+  const carMaps = buildBattleScarredCarMaps(spec, bodyCol, accentCol, livery, tuning, styleId);
+  const wiperGlassTex = createWiperSweptGlassTexture();
+  disposables.push(carMaps.map, carMaps.roughnessMap, carMaps.normalMap, wiperGlassTex);
 
-  let bodyMat: THREE.Material;
-  let glassMat: THREE.Material;
+  const bodyMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    map: carMaps.map,
+    roughnessMap: carMaps.roughnessMap,
+    normalMap: carMaps.normalMap,
+    normalScale: new THREE.Vector2(0.55, 0.55),
+    roughness: 0.88,
+    metalness: styleId === 'se7en_grunge' ? 0.34 : 0.44,
+    clearcoat: styleId === 'se7en_grunge' ? 0.58 : 0.82,
+    clearcoatRoughness: styleId === 'se7en_grunge' ? 0.28 : 0.16,
+    envMapIntensity: styleId === 'gritty_35mm' ? 1.45 : 1.15,
+  });
 
-  if (styleId === 'anime_cel') {
-    const toonRamp = createAnimeToonRamp();
-    disposables.push(toonRamp);
-    bodyMat = new THREE.MeshToonMaterial({
-      color: 0xffffff,
-      map: atlasTex,
-      gradientMap: toonRamp,
-    });
-    glassMat = new THREE.MeshToonMaterial({
-      color: 0x16243d,
-      gradientMap: toonRamp,
-      transparent: true,
-      opacity: 0.78,
-    });
-  } else {
-    bodyMat = new THREE.MeshPhysicalMaterial({
-      color: 0xffffff,
-      map: atlasTex,
-      roughness: styleId === 'tokyo_2003' ? 0.14 : Math.max(0.18, rawPaint.roughness * 0.82),
-      metalness: styleId === 'tokyo_2003' ? 0.46 : 0.36,
-      clearcoat: 1.0,
-      clearcoatRoughness: styleId === 'tokyo_2003' ? 0.07 : 0.12,
-      envMapIntensity: styleId === 'tokyo_2003' ? 1.55 : 1.25,
-    });
-    glassMat = new THREE.MeshPhysicalMaterial({
-      color: 0x0a101a,
-      roughness: 0.05,
-      metalness: 0.12,
-      transparent: true,
-      opacity: 0.72,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
-      envMapIntensity: 1.80,
-    });
-  }
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    map: wiperGlassTex,
+    roughness: 0.14,
+    metalness: 0.10,
+    transparent: true,
+    opacity: 0.78,
+    clearcoat: 0.9,
+    clearcoatRoughness: 0.10,
+    envMapIntensity: 1.60,
+  });
 
   const darkMat = new THREE.MeshStandardMaterial({
-    color: 0x11151e,
-    roughness: 0.64,
-    metalness: 0.24,
+    color: 0x13161d,
+    roughness: 0.78,
+    metalness: 0.22,
   });
   const seatMat = new THREE.MeshStandardMaterial({
     color: seatColorHex,
-    roughness: 0.85,
+    roughness: 0.88,
   });
   const chromeMat = new THREE.MeshStandardMaterial({
-    color: 0xd4dde8,
-    roughness: 0.20,
-    metalness: 0.84,
-    envMapIntensity: 1.05,
+    color: 0xbec8d4,
+    roughness: 0.28,
+    metalness: 0.82,
+    envMapIntensity: 1.0,
   });
   const titaniumMat = new THREE.MeshStandardMaterial({
     color: 0x38bdf8,
-    roughness: 0.22,
-    metalness: 0.88,
+    roughness: 0.26,
+    metalness: 0.86,
   });
   const headMat = new THREE.MeshBasicMaterial({
-    color: styleId === 'ashen_diorama' || spec.id === 'charger' || spec.id === 'ae86' ? 0xffe4a8 : 0xdcf0ff,
+    color: styleId === 'se7en_grunge' || spec.id === 'charger' || spec.id === 'ae86' ? 0xffdc96 : 0xdcf0ff,
   });
-  const amberMat = new THREE.MeshBasicMaterial({ color: 0xff9424 });
-  const tailLightMat = new THREE.MeshBasicMaterial({ color: 0xf4244c });
+  const amberMat = new THREE.MeshBasicMaterial({ color: 0xff8c1a });
+  const tailLightMat = new THREE.MeshBasicMaterial({ color: 0xeb2148 });
   const clearLensMat = new THREE.MeshPhysicalMaterial({
-    color: 0xdbeafe,
+    color: 0xcbd5e1,
     transparent: true,
-    opacity: 0.34,
-    roughness: 0.04,
-    clearcoat: 1.0,
-    envMapIntensity: 1.8,
+    opacity: 0.36,
+    roughness: 0.12,
+    clearcoat: 0.9,
+    envMapIntensity: 1.5,
   });
 
   disposables.push(
@@ -880,10 +873,10 @@ function buildCurvedLoftedCar(tuning: TuningConfig, styleId: ArtStyleId): BuiltS
   const glassMesh = new THREE.Mesh(glassLoftGeo, glassMat);
   bodyMeshes.push(glassMesh);
 
-  // Для стилю 'anime_cel' додаємо справжній чорнильний манґа-контур (Inverted Hull Outline)!
-  if (styleId === 'anime_cel' && bodyMeshes[0]) {
+  // Для стилю 'street_graphic' додаємо тонкий вугільно-тушевий контур стріт-арту!
+  if (styleId === 'street_graphic' && bodyMeshes[0]) {
     const outlineMat = new THREE.MeshBasicMaterial({
-      color: 0x07060f,
+      color: 0x06070b,
       side: THREE.BackSide,
     });
     const outlineGeo = bodyMeshes[0].geometry.clone();
@@ -892,9 +885,9 @@ function buildCurvedLoftedCar(tuning: TuningConfig, styleId: ArtStyleId): BuiltS
     for (let i = 0; i < pAttr.count; i++) {
       pAttr.setXYZ(
         i,
-        pAttr.getX(i) + nAttr.getX(i) * 0.022,
-        pAttr.getY(i) + nAttr.getY(i) * 0.022,
-        pAttr.getZ(i) + nAttr.getZ(i) * 0.022
+        pAttr.getX(i) + nAttr.getX(i) * 0.015,
+        pAttr.getY(i) + nAttr.getY(i) * 0.015,
+        pAttr.getZ(i) + nAttr.getZ(i) * 0.015
       );
     }
     bodyMeshes.push(new THREE.Mesh(outlineGeo, outlineMat));
@@ -953,22 +946,35 @@ function buildCurvedLoftedCar(tuning: TuningConfig, styleId: ArtStyleId): BuiltS
         ? 0.075 // -4.3° дрифт-розвал!
         : 0.045;
 
-  const tireMat = new THREE.MeshStandardMaterial({ color: 0x0e1117, roughness: 0.82, metalness: 0.10 });
+  const sidewallTex = createTireSidewallTexture();
+  const tireMat = new THREE.MeshStandardMaterial({
+    color: 0x161920,
+    roughness: 0.88,
+    metalness: 0.06,
+  });
+  const sidewallMat = new THREE.MeshStandardMaterial({
+    map: sidewallTex,
+    transparent: true,
+    roughness: 0.85,
+    depthWrite: false,
+  });
+  // Легкий темний наліт гальмівного пилу на спицях і полиці диска (живий бойовий стан!)
+  const dustedRimCol = new THREE.Color(rim.hex).multiplyScalar(0.84);
   const rimSpokeMat = new THREE.MeshStandardMaterial({
-    color: rim.hex,
-    roughness: 0.22,
-    metalness: 0.78,
-    envMapIntensity: 1.25,
+    color: dustedRimCol,
+    roughness: 0.36,
+    metalness: 0.72,
+    envMapIntensity: 1.05,
   });
   const chromeLipMat = new THREE.MeshStandardMaterial({
-    color: 0xe2e8f0,
-    roughness: 0.12,
-    metalness: 0.92,
-    envMapIntensity: 1.45,
+    color: 0xbac4d0,
+    roughness: 0.24,
+    metalness: 0.86,
+    envMapIntensity: 1.15,
   });
-  const rotorMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.32, metalness: 0.82 });
-  const caliperMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.30, metalness: 0.35 });
-  disposables.push(tireMat, rimSpokeMat, chromeLipMat, rotorMat, caliperMat);
+  const rotorMat = new THREE.MeshStandardMaterial({ color: 0x566170, roughness: 0.38, metalness: 0.80 });
+  const caliperMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.38, metalness: 0.30 });
+  disposables.push(sidewallTex, tireMat, sidewallMat, rimSpokeMat, chromeLipMat, rotorMat, caliperMat);
 
   const buildTunerWheel = (wg: THREE.Group, wx: number, wz: number, isRight: boolean) => {
     const outSign = isRight ? 1 : -1;
@@ -1012,12 +1018,18 @@ function buildCurvedLoftedCar(tuning: TuningConfig, styleId: ArtStyleId): BuiltS
     tiltGroup.add(new THREE.Mesh(caliper, caliperMat));
     disposables.push(caliper);
 
-    // Полірована глибока хром-полка (Deep-dish lip!)
+    // Полірована глибока хром-полка + трафаретний напис TOYO PROXES на боковині гуми!
     const dishLip = new THREE.TorusGeometry(tireR * 0.66, 0.030, 10, 24);
     dishLip.rotateY(Math.PI / 2);
     dishLip.translate(outSign * tireW * 0.44, 0, 0);
     tiltGroup.add(new THREE.Mesh(dishLip, chromeLipMat));
     disposables.push(dishLip);
+
+    const swRing = new THREE.RingGeometry(tireR * 0.69, tireR * 0.96, 24);
+    swRing.rotateY(outSign > 0 ? Math.PI / 2 : -Math.PI / 2);
+    swRing.translate(outSign * (tireW * 0.49), 0, 0);
+    tiltGroup.add(new THREE.Mesh(swRing, sidewallMat));
+    disposables.push(swRing);
 
     // Увігнуті спиці диска (6 спиць Volk TE37 / 8 спиць Watanabe / 5 спиць Muscle)
     const spokeGeos: THREE.BufferGeometry[] = [];
@@ -1061,407 +1073,64 @@ function buildCurvedLoftedCar(tuning: TuningConfig, styleId: ArtStyleId): BuiltS
   };
 }
 
-/* ============================================================================
- * РУШІЙ Б: ДОРОСЛИЙ 5.5-СМ 3D МІКРО-ВОКСЕЛЬ З ВИТЯГНУТИМИ ПРОПОРЦІЯМИ 2.55:1 ТА AO
- * ============================================================================ */
-
-function buildAdultMicroVoxelCar(tuning: TuningConfig, styleId: ArtStyleId): BuiltStyledCar {
-  const spec = CAR_CATALOG[tuning.carIndex];
-  const rawPaint = PAINT_SWATCHES[tuning.paintIndex];
-  const livery = LIVERY_LIST[tuning.liveryIndex ?? 0] ?? 'clean';
-  const rim = RIM_STYLES[tuning.rimIndex];
-  const susp = SUSPENSION_INFO[tuning.suspension];
-
-  const bodyCol = getStyledPaintColor(rawPaint.bodyHex, styleId);
-  const accentCol = getStyledPaintColor(rawPaint.accentHex, styleId);
-  const rimCol = new THREE.Color(rim.hex);
-
-  const vSize = 0.056; // 5.6 см прецизійний воксель на довжину 4.5..5.1 м (~85 вокселів завдовжки!)
-  const wideBonus = tuning.aeroStage === 3 ? 0.16 : tuning.aeroStage === 2 ? 0.07 : 0;
-  const fullW = spec.width + wideBonus;
-  const L = spec.length;
-  const H = spec.chassisHeight;
-  const rideBaseY = Math.max(0.08, spec.groundClearance + susp.rideDelta * 0.75);
-
-  const halfNX = Math.max(14, Math.round((fullW * 0.5) / vSize) + 2);
-  const nx = halfNX * 2;
-  const ny = Math.max(22, Math.ceil((rideBaseY + H + 0.75) / vSize));
-  const nz = Math.max(68, Math.ceil((L + 0.40) / vSize));
-
-  const grid = new Uint8Array(nx * ny * nz);
-  const idx = (ix: number, iy: number, iz: number) => (iy * nz + iz) * nx + ix;
-  const getV = (ix: number, iy: number, iz: number): number => {
-    if (ix < 0 || ix >= nx || iy < 0 || iy >= ny || iz < 0 || iz >= nz) return 0;
-    return grid[idx(ix, iy, iz)];
-  };
-  const setV = (ix: number, iy: number, iz: number, m: number) => {
-    if (ix >= 0 && ix < nx && iy >= 0 && iy < ny && iz >= 0 && iz < nz) {
-      grid[idx(ix, iy, iz)] = m;
-    }
-  };
-
-  const zOrigin = -(nz * vSize) * 0.5;
-  const fAxleZ = -L * 0.305;
-  const rAxleZ = L * 0.295;
-  const tireR = 0.325 * spec.wheelScale;
-  const archCutR = tireR + 0.055;
-  const halfBodyW = spec.width * 0.5;
-
-  const cabZ0 = spec.cabinOffsetZ - spec.cabinLength * 0.52;
-  const cabZ1 =
-    spec.id === 'ae86'
-      ? L * 0.44
-      : spec.id === 'charger'
-        ? spec.cabinOffsetZ + spec.cabinLength * 0.62
-        : spec.cabinOffsetZ + spec.cabinLength * 0.50;
-  const cabTopH = spec.id === 'raptor' ? 0.48 : 0.40;
-
-  for (let iy = 0; iy < ny; iy++) {
-    const y = (iy + 0.5) * vSize;
-    for (let iz = 0; iz < nz; iz++) {
-      const z = zOrigin + (iz + 0.5) * vSize;
-      if (z < -L * 0.505 || z > L * 0.505) continue;
-
-      let planTaper = 1.0;
-      if (z < -L * 0.5 + 0.48) {
-        planTaper = 0.72 + 0.28 * Math.pow(Math.max(0.02, (z + L * 0.5) / 0.48), 0.55);
-      } else if (z > L * 0.5 - 0.38) {
-        planTaper = 0.80 + 0.20 * Math.pow(Math.max(0.02, (L * 0.5 - z) / 0.38), 0.55);
-      }
-      const fB = Math.exp(-Math.pow((z - fAxleZ) / 0.50, 2));
-      const rB = Math.exp(-Math.pow((z - rAxleZ) / 0.54, 2));
-      const localHalfW = halfBodyW * planTaper + (fB + rB) * (0.04 + wideBonus * 0.45);
-
-      const hoodRise = smoothstep(-L * 0.5, cabZ0, z);
-      const noseLow = spec.id === 'raptor' ? 0.38 : spec.id === 'charger' ? 0.32 : 0.22;
-      let deckTop = rideBaseY + noseLow + (H - noseLow) * Math.pow(hoodRise, 0.74);
-
-      for (let ix = 0; ix < nx; ix++) {
-        const x = (ix - halfNX + 0.5) * vSize;
-        const ax = Math.abs(x);
-
-        const inPickupBed =
-          spec.id === 'raptor' && z > cabZ1 + 0.08 && z < L * 0.44 && ax < halfBodyW * 0.74;
-        const effDeck = inPickupBed ? rideBaseY + H * 0.50 : deckTop;
-
-        const dF = Math.hypot(z - fAxleZ, y - tireR);
-        const dR = Math.hypot(z - rAxleZ, y - tireR);
-        const inWheelCut = (dF < archCutR || dR < archCutR) && ax > halfBodyW * 0.54;
-
-        if (y >= rideBaseY && y <= effDeck && ax <= localHalfW && !inWheelCut) {
-          let m = 1; // Body
-          if (y < rideBaseY + vSize * 1.1 && tuning.aeroStage >= 1) m = 3;
-          else if (spec.id === 'ae86' && y < rideBaseY + H * 0.42) m = 3;
-          else if (
-            (livery === 'carbon_hood' || spec.id === 'ae86') &&
-            z < cabZ0 &&
-            ax < halfBodyW * 0.62 &&
-            y > effDeck - vSize * 1.4
-          ) {
-            m = 3;
-          } else if (livery === 'twin_stripes' && ax > 0.09 && ax < 0.26 && y > effDeck - vSize * 1.4) {
-            m = 2;
-          }
-          setV(ix, iy, iz, m);
-        }
-
-        const cabBase = rideBaseY + H - 0.02;
-        if (y >= cabBase && y <= cabBase + cabTopH && z >= cabZ0 && z <= cabZ1) {
-          const hF = (y - cabBase) / cabTopH;
-          const zMin = cabZ0 + hF * 0.58;
-          const zMax = cabZ1 - hF * (spec.id === 'ae86' ? 0.92 : 0.52);
-          const cW = halfBodyW * (0.82 - hF * 0.12);
-          if (z >= zMin && z <= zMax && ax <= cW) {
-            if (hF > 0.82 || (Math.abs(z - zMin) < vSize * 1.2 && ax > cW - vSize * 1.5)) {
-              setV(ix, iy, iz, 1);
-            } else {
-              const glint = Math.abs((x + z * 0.6 + y * 0.5) * 4.5) % 2.4 < 0.30;
-              setV(ix, iy, iz, glint ? 5 : 4);
-            }
-          }
-        }
-      }
-    }
-  }
-
-  const stamp = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, m: number) => {
-    for (let iy = 0; iy < ny; iy++) {
-      const y = (iy + 0.5) * vSize;
-      if (y < y0 || y > y1) continue;
-      for (let iz = 0; iz < nz; iz++) {
-        const z = zOrigin + (iz + 0.5) * vSize;
-        if (z < z0 || z > z1) continue;
-        for (let ix = 0; ix < nx; ix++) {
-          const x = (ix - halfNX + 0.5) * vSize;
-          if (x >= x0 && x <= x1) setV(ix, iy, iz, m);
-        }
-      }
-    }
-  };
-
-  const nZ = -L * 0.5;
-  const tZ = L * 0.5;
-  stamp(-halfBodyW * 0.72, -halfBodyW * 0.34, rideBaseY + 0.16, rideBaseY + 0.28, nZ - 0.02, nZ + 0.12, 8);
-  stamp(halfBodyW * 0.34, halfBodyW * 0.72, rideBaseY + 0.16, rideBaseY + 0.28, nZ - 0.02, nZ + 0.12, 8);
-  stamp(-halfBodyW * 0.76, -halfBodyW * 0.30, rideBaseY + 0.22, rideBaseY + 0.36, tZ - 0.06, tZ + 0.03, 9);
-  stamp(halfBodyW * 0.30, halfBodyW * 0.76, rideBaseY + 0.22, rideBaseY + 0.36, tZ - 0.06, tZ + 0.03, 9);
-
-  if (spec.id === 'charger') {
-    const bTop = rideBaseY + H;
-    stamp(-0.22, 0.22, bTop - 0.03, bTop + 0.20, -1.05, -0.45, 6);
-    stamp(-0.18, 0.18, bTop + 0.18, bTop + 0.32, -1.02, -0.56, 7);
-    stamp(-0.15, 0.15, bTop + 0.20, bTop + 0.30, -1.06, -0.98, 9);
-  } else if (spec.id !== 'raptor') {
-    stamp(-0.38, 0.38, rideBaseY + 0.04, rideBaseY + 0.18, nZ - 0.02, nZ + 0.08, 6);
-    if (tuning.aeroStage >= 2 || spec.id === 'r34') {
-      const wY = rideBaseY + H;
-      stamp(-0.46, -0.38, wY, wY + 0.28, tZ - 0.32, tZ - 0.12, 3);
-      stamp(0.38, 0.46, wY, wY + 0.28, tZ - 0.32, tZ - 0.12, 3);
-      stamp(-halfBodyW - 0.06, halfBodyW + 0.06, wY + 0.25, wY + 0.31, tZ - 0.36, tZ - 0.06, 3);
-    }
-  }
-
-  const palette: Record<number, THREE.Color> = {
-    1: bodyCol,
-    2: accentCol,
-    3: new THREE.Color(0x151922),
-    4: new THREE.Color(0x0f1826),
-    5: new THREE.Color(0x4a6b94),
-    6: new THREE.Color(0xd4dde8),
-    7: rimCol,
-  };
-
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const colors: number[] = [];
-  const headGeos: THREE.BufferGeometry[] = [];
-  const tailGeos: THREE.BufferGeometry[] = [];
-
-  const dirs: Array<{
-    n: [number, number, number];
-    u: [number, number, number];
-    v: [number, number, number];
-    shade: number;
-  }> = [
-    { n: [1, 0, 0], u: [0, 0, -1], v: [0, 1, 0], shade: 0.90 },
-    { n: [-1, 0, 0], u: [0, 0, 1], v: [0, 1, 0], shade: 0.94 },
-    { n: [0, 1, 0], u: [1, 0, 0], v: [0, 0, -1], shade: 1.06 },
-    { n: [0, -1, 0], u: [1, 0, 0], v: [0, 0, 1], shade: 0.65 },
-    { n: [0, 0, 1], u: [1, 0, 0], v: [0, 1, 0], shade: 0.88 },
-    { n: [0, 0, -1], u: [-1, 0, 0], v: [0, 1, 0], shade: 0.96 },
-  ];
-  const cSigns: Array<[number, number]> = [
-    [-1, -1],
-    [1, -1],
-    [1, 1],
-    [-1, 1],
-  ];
-
-  for (let iy = 0; iy < ny; iy++) {
-    const cy = (iy + 0.5) * vSize;
-    for (let iz = 0; iz < nz; iz++) {
-      const cz = zOrigin + (iz + 0.5) * vSize;
-      for (let ix = 0; ix < nx; ix++) {
-        const m = getV(ix, iy, iz);
-        if (m === 0) continue;
-        const cx = (ix - halfNX + 0.5) * vSize;
-
-        if (m === 8 || m === 9) {
-          if (
-            getV(ix + 1, iy, iz) === 0 ||
-            getV(ix - 1, iy, iz) === 0 ||
-            getV(ix, iy + 1, iz) === 0 ||
-            getV(ix, iy, iz + 1) === 0 ||
-            getV(ix, iy, iz - 1) === 0
-          ) {
-            const bg = new THREE.BoxGeometry(vSize, vSize, vSize);
-            bg.translate(cx, cy, cz);
-            (m === 8 ? headGeos : tailGeos).push(bg);
-          }
-          continue;
-        }
-
-        const baseC = palette[m] ?? bodyCol;
-        const hs = vSize * 0.5;
-        for (const d of dirs) {
-          const nxI = ix + d.n[0];
-          const nyI = iy + d.n[1];
-          const nzI = iz + d.n[2];
-          if (getV(nxI, nyI, nzI) !== 0) continue;
-
-          const qP: Array<[number, number, number]> = [];
-          const qAO: number[] = [];
-          for (const [su, sv] of cSigns) {
-            qP.push([
-              cx + (d.n[0] + d.u[0] * su + d.v[0] * sv) * hs,
-              cy + (d.n[1] + d.u[1] * su + d.v[1] * sv) * hs,
-              cz + (d.n[2] + d.u[2] * su + d.v[2] * sv) * hs,
-            ]);
-            const s1 = getV(nxI + d.u[0] * su, nyI + d.u[1] * su, nzI + d.u[2] * su) !== 0 ? 1 : 0;
-            const s2 = getV(nxI + d.v[0] * sv, nyI + d.v[1] * sv, nzI + d.v[2] * sv) !== 0 ? 1 : 0;
-            const cr =
-              getV(
-                nxI + d.u[0] * su + d.v[0] * sv,
-                nyI + d.u[1] * su + d.v[1] * sv,
-                nzI + d.u[2] * su + d.v[2] * sv
-              ) !== 0
-                ? 1
-                : 0;
-            const occ = s1 && s2 ? 3 : s1 + s2 + cr;
-            qAO.push(Math.max(0.46, (1.0 - occ * 0.145) * d.shade));
-          }
-          const tris = qAO[0] + qAO[2] > qAO[1] + qAO[3] ? [0, 1, 2, 0, 2, 3] : [1, 2, 3, 1, 3, 0];
-          for (const ti of tris) {
-            positions.push(qP[ti][0], qP[ti][1], qP[ti][2]);
-            normals.push(d.n[0], d.n[1], d.n[2]);
-            colors.push(
-              Math.min(1, baseC.r * qAO[ti]),
-              Math.min(1, baseC.g * qAO[ti]),
-              Math.min(1, baseC.b * qAO[ti])
-            );
-          }
-        }
-      }
-    }
-  }
-
-  const disposables: Array<{ dispose: () => void }> = [];
-  const bodyMeshes: THREE.Mesh[] = [];
-
-  const voxGeo = new THREE.BufferGeometry();
-  voxGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  voxGeo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  voxGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-
-  const voxMat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.34,
-    metalness: 0.24,
-    envMapIntensity: 1.05,
-  });
-  const mMesh = new THREE.Mesh(voxGeo, voxMat);
-  mMesh.castShadow = true;
-  mMesh.receiveShadow = true;
-  bodyMeshes.push(mMesh);
-  disposables.push(voxGeo, voxMat);
-
-  const headMat = new THREE.MeshBasicMaterial({ color: 0xdcf0ff });
-  const tailLightMat = new THREE.MeshBasicMaterial({ color: 0xf4244c });
-  disposables.push(headMat, tailLightMat);
-
-  if (headGeos.length > 0) {
-    const hg = mergeGeometries(headGeos);
-    for (const g of headGeos) g.dispose();
-    bodyMeshes.push(new THREE.Mesh(hg, headMat));
-    disposables.push(hg);
-  }
-  if (tailGeos.length > 0) {
-    const tg = mergeGeometries(tailGeos);
-    for (const g of tailGeos) g.dispose();
-    bodyMeshes.push(new THREE.Mesh(tg, tailLightMat));
-    disposables.push(tg);
-  }
-
-  const wheelFL = new THREE.Group();
-  const wheelFR = new THREE.Group();
-  const wheelRL = new THREE.Group();
-  const wheelRR = new THREE.Group();
-
-  const buildVoxWheel = (wg: THREE.Group, wx: number, wz: number, isRight: boolean) => {
-    const wB: THREE.BufferGeometry[] = [];
-    const rB: THREE.BufferGeometry[] = [];
-    const wStep = 0.052;
-    const sR = Math.ceil(tireR / wStep);
-    for (let iy = -sR; iy <= sR; iy++) {
-      for (let iz = -sR; iz <= sR; iz++) {
-        const rr = Math.hypot(iy * wStep, iz * wStep);
-        if (rr > tireR) continue;
-        for (let ix = -2; ix <= 2; ix++) {
-          const outer = isRight ? ix === 2 : ix === -2;
-          const bg = new THREE.BoxGeometry(wStep * 0.98, wStep * 0.98, wStep * 0.98);
-          bg.translate(ix * wStep, iy * wStep, iz * wStep);
-          if (outer && rr < tireR * 0.65) rB.push(bg);
-          else wB.push(bg);
-        }
-      }
-    }
-    const tMat = new THREE.MeshStandardMaterial({ color: 0x11151d, roughness: 0.86 });
-    const dMat = new THREE.MeshStandardMaterial({ color: rim.hex, roughness: 0.28, metalness: 0.72 });
-    disposables.push(tMat, dMat);
-    if (wB.length > 0) {
-      const mg = mergeGeometries(wB);
-      for (const b of wB) b.dispose();
-      wg.add(new THREE.Mesh(mg, tMat));
-      disposables.push(mg);
-    }
-    if (rB.length > 0) {
-      const rg = mergeGeometries(rB);
-      for (const b of rB) b.dispose();
-      wg.add(new THREE.Mesh(rg, dMat));
-      disposables.push(rg);
-    }
-    wg.position.set(wx, tireR, wz);
-  };
-
-  const trackHalfX = halfBodyW * 0.88 + wideBonus * 0.34;
-  buildVoxWheel(wheelFL, -trackHalfX, fAxleZ, false);
-  buildVoxWheel(wheelFR, trackHalfX, fAxleZ, true);
-  buildVoxWheel(wheelRL, -trackHalfX, rAxleZ, false);
-  buildVoxWheel(wheelRR, trackHalfX, rAxleZ, true);
-
-  return {
-    bodyMeshes,
-    wheelFL,
-    wheelFR,
-    wheelRL,
-    wheelRR,
-    tailLightMat,
-    disposables,
-    rideBaseY,
-  };
-}
 
 /* ============================================================================
- * АВТОРСЬКИЙ АТЛАС КУЗОВА (КАРБОН, ВІНІЛИ ТОКІЙСЬКОГО ДРИФТУ, СПОНСОРСЬКІ ДЕКАЛІ, ШВИ)
+ * БОЙОВИЙ АТЛАС КУЗОВА (СКОЛИ, СТЯЖКИ БАМПЕРА, НАГАР ВИХЛОПУ, СЛІДИ ГУМИ + NORMAL/ROUGHNESS)
  * ============================================================================ */
 
-function buildRichCarSkinAtlas(
+function buildBattleScarredCarMaps(
   spec: CarSpec,
   bodyCol: THREE.Color,
   accentCol: THREE.Color,
   livery: LiveryId,
-  tuning: TuningConfig
-): THREE.CanvasTexture {
+  tuning: TuningConfig,
+  styleId: ArtStyleId
+): {
+  map: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+  normalMap: THREE.DataTexture;
+} {
   const S = 512;
   const c = document.createElement('canvas');
   c.width = S;
   c.height = S;
   const ctx = c.getContext('2d')!;
 
+  const rC = document.createElement('canvas');
+  rC.width = S;
+  rC.height = S;
+  const rctx = rC.getContext('2d')!;
+
+  // Базова шорсткість лаку: у верхній зоні глянець (~48), у місцях бруду й нагару — матова (~235)!
+  rctx.fillStyle = styleId === 'se7en_grunge' ? '#585858' : '#323232';
+  rctx.fillRect(0, 0, S, S);
+
   const mainCss = `#${bodyCol.getHexString()}`;
-  const seamCss = `#${bodyCol.clone().multiplyScalar(0.35).getHexString()}`;
-  const specHighlightCss = `#${bodyCol.clone().multiplyScalar(1.25).getHexString()}`;
+  const seamCss = `#${bodyCol.clone().multiplyScalar(0.28).getHexString()}`;
+  const specHighlightCss = `#${bodyCol.clone().multiplyScalar(1.20).getHexString()}`;
   const accCss = `#${accentCol.getHexString()}`;
 
   ctx.fillStyle = mainCss;
   ctx.fillRect(0, 0, S, S);
 
-  // --- ЛІВА ПОЛОВИНА (0..256): КАПОТ, ДАХ, БАГАЖНИК ---
+  // --- 1. ЛІВА ПОЛОВИНА (0..256): КАПОТ, ДАХ, БАГАЖНИК ---
   const topGrad = ctx.createLinearGradient(0, 0, 256, 0);
-  topGrad.addColorStop(0.0, `#${bodyCol.clone().multiplyScalar(0.86).getHexString()}`);
+  topGrad.addColorStop(0.0, `#${bodyCol.clone().multiplyScalar(0.84).getHexString()}`);
   topGrad.addColorStop(0.20, specHighlightCss);
   topGrad.addColorStop(0.50, mainCss);
   topGrad.addColorStop(0.80, specHighlightCss);
-  topGrad.addColorStop(1.0, `#${bodyCol.clone().multiplyScalar(0.86).getHexString()}`);
+  topGrad.addColorStop(1.0, `#${bodyCol.clone().multiplyScalar(0.84).getHexString()}`);
   ctx.fillStyle = topGrad;
   ctx.fillRect(0, 0, 256, S);
 
   if (livery === 'carbon_hood' || spec.id === 'ae86') {
-    ctx.fillStyle = '#13161f';
+    ctx.fillStyle = '#14171f';
     ctx.fillRect(36, 12, 184, 152);
-    ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+    rctx.fillStyle = '#7a7a7a';
+    rctx.fillRect(36, 12, 184, 152);
+    ctx.strokeStyle = 'rgba(255,255,255,0.06)';
     ctx.lineWidth = 2;
-    for (let d = -150; d < 220; d += 7) {
+    for (let d = -150; d < 220; d += 6) {
       ctx.beginPath();
       ctx.moveTo(36 + d, 12);
       ctx.lineTo(36 + d + 110, 164);
@@ -1474,8 +1143,7 @@ function buildRichCarSkinAtlas(
     ctx.fillRect(92, 6, 26, S - 12);
     ctx.fillRect(138, 6, 26, S - 12);
   } else if (livery === 'tokyo_tear') {
-    // Знаменитий чорно-мідний вініл Ханна (VeilSide RX-7 / S15 з Tokyo Drift!)
-    ctx.fillStyle = '#0f1219';
+    ctx.fillStyle = '#10131a';
     ctx.beginPath();
     ctx.moveTo(64, 8);
     ctx.lineTo(192, 8);
@@ -1484,7 +1152,6 @@ function buildRichCarSkinAtlas(
     ctx.closePath();
     ctx.fill();
 
-    // Гострі бічні клинки вінілу по крилах і даху
     ctx.beginPath();
     ctx.moveTo(12, 60);
     ctx.lineTo(54, 150);
@@ -1501,31 +1168,75 @@ function buildRichCarSkinAtlas(
     ctx.closePath();
     ctx.fill();
 
-    ctx.strokeStyle = '#e2e8f0';
-    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 2.2;
     ctx.stroke();
   }
 
-  // Тонкі шви кришки капота, вентиляційні зябра та алюмінієві замки Aerocatch!
+  // Тонкі шви кришки капота, вентиляційні зябра та замки капота
   ctx.strokeStyle = seamCss;
-  ctx.lineWidth = 2.2;
+  ctx.lineWidth = 2.5;
   ctx.strokeRect(36, 14, 184, 148);
   ctx.strokeRect(46, 404, 164, 86);
 
   if (tuning.engineLevel >= 2 && spec.id !== 'charger') {
-    ctx.fillStyle = '#0c0f16';
+    ctx.fillStyle = '#0b0e14';
     for (let r = 0; r < 4; r++) {
       ctx.fillRect(58, 52 + r * 14, 42, 6);
       ctx.fillRect(156, 52 + r * 14, 42, 6);
     }
   }
-  ctx.fillStyle = '#cbd5e1';
+  ctx.fillStyle = '#94a3b8';
   ctx.fillRect(50, 22, 8, 8);
   ctx.fillRect(198, 22, 8, 8);
 
-  // --- ПРАВА ПОЛОВИНА (256..512): БІЧНИЙ ПРОФІЛЬ ДВЕРЕЙ, PANDА-СМУГИ ТА СПОНСОРСЬКІ ДЕКАЛІ ---
+  // БОЙОВІ ДЕТАЛІ СПЕРЕДУ І ЗЗАДУ:
+  // а) Сколи фарби від гравію на передній кромці капота й бампера (y = 2..26)
+  for (let sc = 0; sc < 48; sc++) {
+    const sx = 24 + ((sc * 37) % 208);
+    const sy = 3 + ((sc * 19) % 22);
+    ctx.fillStyle = sc % 3 === 0 ? '#94a3b8' : '#262b36';
+    ctx.fillRect(sx, sy, 2 + (sc % 2), 2);
+  }
+  // б) Бойовий шов зі стяжок (Drift Stitches / zip-ties!) на правому куті бампера!
+  ctx.strokeStyle = '#090b10';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(192, 6);
+  ctx.lineTo(228, 30);
+  ctx.stroke();
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.lineWidth = 2.0;
+  for (let zt = 0; zt < 4; zt++) {
+    const zx = 197 + zt * 8;
+    const zy = 9 + zt * 5.5;
+    ctx.beginPath();
+    ctx.moveTo(zx - 3, zy + 4);
+    ctx.lineTo(zx + 4, zy - 3);
+    ctx.moveTo(zx - 2, zy - 3);
+    ctx.lineTo(zx + 3, zy + 4);
+    ctx.stroke();
+  }
+
+  // в) Густий чорно-бурий конус нагару і кіптяви на задньому бампері над вихлопною трубою!
+  const sootX = spec.id === 'charger' ? 76 : 186;
+  for (const sx of spec.id === 'charger' ? [76, 180] : [sootX]) {
+    const sootGrad = ctx.createRadialGradient(sx, 504, 4, sx, 492, 38);
+    sootGrad.addColorStop(0, 'rgba(8, 7, 7, 0.92)');
+    sootGrad.addColorStop(0.55, 'rgba(28, 20, 16, 0.58)');
+    sootGrad.addColorStop(1, 'rgba(28, 20, 16, 0)');
+    ctx.fillStyle = sootGrad;
+    ctx.fillRect(sx - 42, 452, 84, 60);
+
+    rctx.fillStyle = '#f2f2f2';
+    rctx.beginPath();
+    rctx.arc(sx, 496, 30, 0, Math.PI * 2);
+    rctx.fill();
+  }
+
+  // --- 2. ПРАВА ПОЛОВИНА (256..512): БІЧНІ ДВЕРІ, БРИЗКИ БОЛОТА З-ПІД КОЛІС, СЛІДИ ГУМИ ТА ПОДРЯПИНИ ---
   const sideGrad = ctx.createLinearGradient(0, S, 0, 0);
-  sideGrad.addColorStop(0.0, `#${bodyCol.clone().multiplyScalar(0.66).getHexString()}`);
+  sideGrad.addColorStop(0.0, `#${bodyCol.clone().multiplyScalar(0.62).getHexString()}`);
   sideGrad.addColorStop(0.48, mainCss);
   sideGrad.addColorStop(0.76, specHighlightCss);
   sideGrad.addColorStop(1.0, mainCss);
@@ -1533,51 +1244,174 @@ function buildRichCarSkinAtlas(
   ctx.fillRect(256, 0, 256, S);
 
   if (spec.id === 'ae86') {
-    // Panda Trueno чорний низ дверей + класичний японський напис майстерні тофу на дверях!
-    ctx.fillStyle = '#11151d';
+    ctx.fillStyle = '#12151c';
     ctx.fillRect(256, 315, 256, 197);
     ctx.fillStyle = mainCss;
     ctx.fillRect(256, 330, 256, 11);
-
-    ctx.fillStyle = '#11151d';
+    ctx.fillStyle = '#12151c';
     ctx.font = 'bold 20px sans-serif';
     ctx.fillText('藤原とうふ店', 325, 286);
   } else if (livery === 'tokyo_tear') {
-    // Хвиля VeilSide по борту + білий стовпчик брендів тюнінгу на передньому крилі (як у Форсажі 1-3!)
-    ctx.fillStyle = '#0f1219';
+    ctx.fillStyle = '#10131a';
     ctx.beginPath();
     ctx.moveTo(270, 440);
     ctx.quadraticCurveTo(360, 210, 504, 245);
     ctx.lineTo(504, 470);
     ctx.closePath();
     ctx.fill();
-
-    ctx.strokeStyle = '#f8fafc';
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 2.5;
     ctx.beginPath();
     ctx.moveTo(270, 440);
     ctx.quadraticCurveTo(360, 210, 504, 245);
     ctx.stroke();
   }
 
-  // Вертикальний список спонсорських декалей (Roll-call HKS / GReddy / Toyo на передньому крилі!)
-  if (tuning.aeroStage >= 2 && spec.id !== 'charger') {
-    ctx.fillStyle = 'rgba(248, 250, 252, 0.85)';
-    for (let dc = 0; dc < 4; dc++) {
-      ctx.fillRect(318, 252 + dc * 18, 22 - (dc % 2) * 4, 6);
+  // Шлейф засохлого дорожнього пилу й болота вздовж порогів позаду колісних арок!
+  const mudGrad = ctx.createLinearGradient(0, S, 0, 320);
+  mudGrad.addColorStop(0, 'rgba(42, 35, 28, 0.78)');
+  mudGrad.addColorStop(0.55, 'rgba(38, 33, 28, 0.35)');
+  mudGrad.addColorStop(1, 'rgba(38, 33, 28, 0)');
+  ctx.fillStyle = mudGrad;
+  ctx.fillRect(256, 320, 256, 192);
+
+  const roughMudGrad = rctx.createLinearGradient(0, S, 0, 310);
+  roughMudGrad.addColorStop(0, '#ededed');
+  roughMudGrad.addColorStop(0.6, '#9e9e9e');
+  roughMudGrad.addColorStop(1, 'rgba(80,80,80,0)');
+  rctx.fillStyle = roughMudGrad;
+  rctx.fillRect(256, 310, 256, 202);
+
+  // Окремі краплі засохлого бруду з-під передньої арки по діагоналі назад!
+  for (let sp = 0; sp < 65; sp++) {
+    const mx = 305 + ((sp * 29) % 195);
+    const my = 340 + ((sp * 43) % 165);
+    ctx.fillStyle = sp % 2 === 0 ? 'rgba(54, 44, 34, 0.65)' : 'rgba(22, 20, 18, 0.62)';
+    ctx.fillRect(mx, my, 4 + (sp % 5), 2 + (sp % 3));
+  }
+
+  // Чорні притерті мазки чужої гуми (Tire Rub Marks) + поздовжні подряпини до голого металу об відбійник!
+  ctx.strokeStyle = 'rgba(10, 11, 14, 0.76)';
+  ctx.lineWidth = 4.5;
+  ctx.beginPath();
+  ctx.moveTo(318, 368);
+  ctx.lineTo(448, 356);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(186, 198, 212, 0.70)';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(330, 363);
+  ctx.lineTo(456, 352);
+  ctx.moveTo(352, 372);
+  ctx.lineTo(432, 366);
+  ctx.stroke();
+
+  // Розшивка дверей і втоплена ручка
+  ctx.strokeStyle = seamCss;
+  ctx.lineWidth = 2.8;
+  ctx.strokeRect(334, 96, 98, 360);
+  ctx.fillStyle = '#0c0f16';
+  ctx.fillRect(408, 204, 18, 8);
+
+  // Будуємо 256x256 карту мікрорельєфу (NormalMap) для швів капота, дверей, зябер та подряпин!
+  const nS = 256;
+  const heights = new Float32Array(nS * nS);
+  const sampleImg = ctx.getImageData(0, 0, S, S);
+  for (let y = 0; y < nS; y++) {
+    for (let x = 0; x < nS; x++) {
+      const si = (y * 2 * S + x * 2) * 4;
+      const lum = (sampleImg.data[si] + sampleImg.data[si + 1] + sampleImg.data[si + 2]) / (3 * 255);
+      const orangePeel = fbm2((x / nS) * 36, (y / nS) * 36, 2) * 0.08;
+      heights[y * nS + x] = lum * 0.45 + orangePeel;
     }
   }
 
-  // Лінії розшивки дверей і втоплена ручка
-  ctx.strokeStyle = seamCss;
-  ctx.lineWidth = 2.5;
-  ctx.strokeRect(334, 96, 98, 360);
-  ctx.fillStyle = '#0e121a';
-  ctx.fillRect(408, 204, 18, 8);
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 8;
+  map.needsUpdate = true;
+
+  const roughnessMap = new THREE.CanvasTexture(rC);
+  roughnessMap.needsUpdate = true;
+
+  const normalMap = heightFieldToNormalTexture(heights, nS, nS, 1.8, 1, 1);
+
+  return { map, roughnessMap, normalMap };
+}
+
+/**
+ * Текстура лобового скла зі слідами роботи двірників:
+ * по верхніх кутах скла залишається легкий сіруватий наліт міського пилу й крапель,
+ * а дві півкруглі зони ходу щіток протерті до темного прозорого блиску!
+ */
+function createWiperSweptGlassTexture(): THREE.CanvasTexture {
+  const S = 256;
+  const c = document.createElement('canvas');
+  c.width = S;
+  c.height = S;
+  const ctx = c.getContext('2d')!;
+
+  // Запилений зовнішній шар скла по кутах
+  ctx.fillStyle = '#242c38';
+  ctx.fillRect(0, 0, S, S);
+
+  for (let i = 0; i < 1800; i++) {
+    const px = (i * 73) % S;
+    const py = (i * 137) % S;
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.14)';
+    ctx.fillRect(px, py, 2, 2);
+  }
+
+  // Дві протерті щітками дуги двірників!
+  ctx.fillStyle = '#090e17';
+  ctx.beginPath();
+  ctx.arc(S * 0.36, S * 0.94, S * 0.56, Math.PI * 1.05, Math.PI * 1.88);
+  ctx.lineTo(S * 0.36, S * 0.94);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(S * 0.72, S * 0.94, S * 0.52, Math.PI * 1.08, Math.PI * 1.92);
+  ctx.lineTo(S * 0.72, S * 0.94);
+  ctx.closePath();
+  ctx.fill();
+
+  // Тонка світла дуга на межі ходу щітки двірника!
+  ctx.strokeStyle = 'rgba(203, 213, 225, 0.25)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(S * 0.36, S * 0.94, S * 0.56, Math.PI * 1.08, Math.PI * 1.86);
+  ctx.stroke();
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createTireSidewallTexture(): THREE.CanvasTexture {
+  const S = 256;
+  const c = document.createElement('canvas');
+  c.width = S;
+  c.height = S;
+  const ctx = c.getContext('2d')!;
+
+  ctx.clearRect(0, 0, S, S);
+  ctx.save();
+  ctx.translate(S * 0.5, S * 0.5);
+
+  // Потерті білі трафаретні написи гоночної гуми по колу!
+  ctx.fillStyle = 'rgba(226, 232, 240, 0.62)';
+  ctx.font = 'bold 17px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('TOYO TIRES', 0, -S * 0.36);
+  ctx.rotate(Math.PI);
+  ctx.fillText('PROXES R1R', 0, -S * 0.36);
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
 }
@@ -1587,8 +1421,15 @@ function createJdmLicensePlateTexture(numText: string): THREE.CanvasTexture {
   c.width = 128;
   c.height = 64;
   const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#e6f4ea';
+  ctx.fillStyle = '#d4e2d8';
   ctx.fillRect(0, 0, 128, 64);
+  // Легке потемніння дорожнього бруду по нижньому краю номера
+  const dirt = ctx.createLinearGradient(0, 32, 0, 64);
+  dirt.addColorStop(0, 'rgba(0,0,0,0)');
+  dirt.addColorStop(1, 'rgba(30,25,20,0.38)');
+  ctx.fillStyle = dirt;
+  ctx.fillRect(0, 32, 128, 32);
+
   ctx.strokeStyle = '#14532d';
   ctx.lineWidth = 4;
   ctx.strokeRect(2, 2, 124, 60);
@@ -1602,20 +1443,6 @@ function createJdmLicensePlateTexture(numText: string): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function createAnimeToonRamp(): THREE.DataTexture {
-  const data = new Uint8Array([
-    38, 38, 46, 255,
-    115, 115, 128, 255,
-    205, 205, 215, 255,
-    255, 255, 255, 255,
-  ]);
-  const tex = new THREE.DataTexture(data, 4, 1, THREE.RGBAFormat);
-  tex.minFilter = THREE.NearestFilter;
-  tex.magFilter = THREE.NearestFilter;
   tex.needsUpdate = true;
   return tex;
 }

@@ -64,7 +64,7 @@ export class GameHud {
   private mobileDrawerOpen = false;
   public isGarageOpen = false;
   public isStyleLabOpen = true;
-  private activeArtStyle: ArtStyleId = 'tokyo_2003';
+  private activeArtStyle: ArtStyleId = 'gritty_35mm';
   private activeLabView: StyleLabViewPreset = 'three_quarter';
   private styleTabBtns = new Map<ArtStyleId, HTMLButtonElement>();
   private lineupTagEls: HTMLElement[] = [];
