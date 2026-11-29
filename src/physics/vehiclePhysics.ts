@@ -1,4 +1,11 @@
 import { ControlState } from '../core/input';
+import {
+  CAR_CATALOG,
+  CarSpec,
+  createDefaultTuning,
+  SUSPENSION_INFO,
+  TuningConfig,
+} from '../vehicles/carCatalog';
 import { CityDistrictLayout, sampleWorldSurface, SurfaceKind } from '../world/cityLayout';
 import { TireCompound, WeatherPreset } from '../world/weatherPresets';
 
@@ -20,12 +27,6 @@ export interface CollisionEvent {
   isScrape: boolean;
 }
 
-/**
- * Збалансована фізика стартового вуличного купе (Stock Lvl 1):
- * - Чесна міська максималка ~96 км/год (~118 км/год на Нітро), щоб у вузьких кварталах
- *   був комфортний час реакції (особливо зі смартфона) і відчутний простір для майбутнього тюнінгу в Гаражі.
- * - Плавний набір швидкості через 5 передач, м'яке кермо у нульовій зоні та контрольований дрифт.
- */
 export class VehiclePhysics {
   public x = 0.6;
   public z = -2.5;
@@ -40,6 +41,12 @@ export class VehiclePhysics {
   public rpm = 900;
   private shiftCooldown = 0;
   public justShifted = false;
+
+  // Турбонаддув і простріли вихлопу (Tokyo Drift / F&F відчуття!)
+  public turboBoost = 0; // 0..1 тиск турбіни
+  public justTriggeredFlutter = false; // сигнал для звуку stu-tu-tu при скиданні газу
+  public backfireTimer = 0;
+  private flutterCooldown = 0;
 
   public nitroCharge = 0.85;
   public isBoosting = false;
@@ -60,9 +67,8 @@ export class VehiclePhysics {
   private prevForwardSpeed = 0;
   private prevLateralSpeed = 0;
 
-  public readonly halfWidth = 0.96;
-  public readonly halfLength = 1.62;
-  public readonly wheelbase = 2.05;
+  public tuning: TuningConfig = createDefaultTuning(1);
+  public spec: CarSpec = CAR_CATALOG[1];
 
   public wheels: [WheelTelemetry, WheelTelemetry, WheelTelemetry, WheelTelemetry] = [
     { wx: 0, wz: 0, surface: 'asphalt_wet', puddleDepth: 0, slipRatio: 0, waterSpray: 0 },
@@ -72,6 +78,17 @@ export class VehiclePhysics {
   ];
 
   public collisionEvents: CollisionEvent[] = [];
+
+  constructor(initialTuning?: TuningConfig) {
+    if (initialTuning) {
+      this.applyTuning(initialTuning);
+    }
+  }
+
+  public applyTuning(t: TuningConfig): void {
+    this.tuning = { ...t };
+    this.spec = CAR_CATALOG[t.carIndex] ?? CAR_CATALOG[0];
+  }
 
   reset(x = 0.6, z = -2.5, yaw = 0): void {
     this.x = x;
@@ -83,6 +100,8 @@ export class VehiclePhysics {
     this.steerAngle = 0;
     this.gear = 1;
     this.rpm = 900;
+    this.turboBoost = 0;
+    this.backfireTimer = 0;
     this.hydroplaneLevel = 0;
     this.rearTireHeat = 0;
     this.currentCombo = 0;
@@ -109,6 +128,19 @@ export class VehiclePhysics {
   ): void {
     this.collisionEvents.length = 0;
     this.justShifted = false;
+    this.justTriggeredFlutter = false;
+    if (this.backfireTimer > 0) this.backfireTimer = Math.max(0, this.backfireTimer - dt);
+    if (this.flutterCooldown > 0) this.flutterCooldown = Math.max(0, this.flutterCooldown - dt);
+
+    const spec = this.spec;
+    const susp = SUSPENSION_INFO[this.tuning.suspension];
+    const engineLvl = this.tuning.engineLevel; // 1..5
+    const aeroStage = this.tuning.aeroStage; // 0..3
+
+    // Множники прокачки двигуна (кожен рівень дає чітко відчутний приріст тяги й максималки!)
+    const engineSpeedMult = 1.0 + (engineLvl - 1) * 0.122; // Lvl 1 = 1.0x, Lvl 5 = +49% максималки!
+    const engineTorqueMult = 1.0 + (engineLvl - 1) * 0.155; // Lvl 5 = +62% прискорення!
+    const offroadFactor = Math.min(1.15, spec.offroadRetention * susp.offroadBonus);
 
     const sinY = Math.sin(this.yaw);
     const cosY = Math.cos(this.yaw);
@@ -121,12 +153,13 @@ export class VehiclePhysics {
     let vLateral = this.vx * rightX + this.vz * rightZ;
     const speed = Math.hypot(vForward, vLateral);
 
-    // Координати 4 коліс під воксельний корпус
+    const halfTrack = spec.width * 0.47;
+    const halfWb = spec.length * 0.31;
     const wheelOffsets: [number, number][] = [
-      [-0.95, 1.0],
-      [0.95, 1.0],
-      [-0.95, -1.0],
-      [0.95, -1.0],
+      [-halfTrack, halfWb],
+      [halfTrack, halfWb],
+      [-halfTrack, -halfWb],
+      [halfTrack, -halfWb],
     ];
 
     let frontGripSum = 0;
@@ -144,17 +177,17 @@ export class VehiclePhysics {
       const sample = sampleWorldSurface(wx, wz, layout, weather);
 
       if (sample.onSidewalk && !prevOnSidewalk && speed > 3.5) {
-        curbBump = Math.max(curbBump, Math.min(1, speed / 20));
+        curbBump = Math.max(curbBump, Math.min(1, speed / 22));
       }
 
       let wheelGrip = weather.baseGrip;
       if (sample.kind === 'asphalt_dry') {
-        wheelGrip *= tires.dryGripMult;
+        wheelGrip *= tires.dryGripMult * susp.tarmacBonus;
       } else if (sample.kind === 'asphalt_wet') {
-        wheelGrip *= tires.wetGripMult;
+        wheelGrip *= tires.wetGripMult * susp.tarmacBonus;
       } else if (sample.kind === 'puddle') {
         const mix = sample.puddleDepth;
-        const puddleG = weather.puddleGrip * tires.wetGripMult;
+        const puddleG = weather.puddleGrip * tires.wetGripMult * (0.85 + offroadFactor * 0.25);
         wheelGrip = wheelGrip * tires.wetGripMult * (1 - mix) + puddleG * mix;
         puddleSubmersion += mix * 0.25;
         if (i === 0 || i === 2) leftWater += mix * 0.5;
@@ -165,9 +198,9 @@ export class VehiclePhysics {
         wheelGrip = wheelGrip * (1 - mix) + iceG * mix;
         puddleSubmersion += mix * 0.22;
       } else if (sample.kind === 'snow_verge') {
-        wheelGrip = 0.52 * tires.iceGripMult;
+        wheelGrip = (0.48 + offroadFactor * 0.28) * tires.iceGripMult;
       } else if (sample.kind === 'sidewalk') {
-        wheelGrip = 0.82;
+        wheelGrip = 0.80 + offroadFactor * 0.14;
       }
 
       if (i < 2) frontGripSum += wheelGrip * 0.5;
@@ -179,16 +212,22 @@ export class VehiclePhysics {
       this.wheels[i].puddleDepth = sample.puddleDepth;
     }
 
+    // Аеродинамічний притиск від обвісу й спойлера на високих швидкостях!
+    const aeroDownforce = 1.0 + aeroStage * 0.055 * Math.min(1.5, speed / 26);
+    frontGripSum *= aeroDownforce;
+    rearGripSum *= aeroDownforce;
+
     if (curbBump > 0) {
-      this.heaveVel += curbBump * 1.8;
+      this.heaveVel += (curbBump * 1.6) / susp.rollStiffness;
     }
 
-    // Поріг аквапланування під нову шкалу швидкості стартового авто (~48 км/год на універсалі, ~28 км/год на сліках)
-    const hydroSpeedThreshold = 13.2 * tires.hydroplaneResist;
+    // Аквапланування (важкий Raid 4x4 з високим кліренсом значно стійкіший у глибокій воді!)
+    const hydroResist = tires.hydroplaneResist * (0.85 + offroadFactor * 0.35);
+    const hydroSpeedThreshold = 13.5 * hydroResist;
     let targetHydro = 0;
     if (!weather.isIceMode && puddleSubmersion > 0.12 && speed > hydroSpeedThreshold) {
-      const overSpeed = Math.min(1.3, (speed - hydroSpeedThreshold) / 11.5);
-      targetHydro = Math.min(1, puddleSubmersion * overSpeed * weather.hydroplaneSeverity * 1.45);
+      const overSpeed = Math.min(1.3, (speed - hydroSpeedThreshold) / 13.0);
+      targetHydro = Math.min(1, puddleSubmersion * overSpeed * weather.hydroplaneSeverity * 1.35);
     } else if (weather.isIceMode && puddleSubmersion > 0.15 && speed > 7.5) {
       targetHydro = Math.min(1, (puddleSubmersion * 1.15) / Math.max(0.65, tires.iceGripMult));
     }
@@ -197,7 +236,7 @@ export class VehiclePhysics {
     this.hydroplaneLevel += (targetHydro - this.hydroplaneLevel) * Math.min(1, dt * hydroLerp);
 
     if (!weather.isIceMode && speed > 10 && Math.abs(rightWater - leftWater) > 0.18) {
-      const waterPull = (rightWater - leftWater) * (speed / 24) * 1.15;
+      const waterPull = ((rightWater - leftWater) * (speed / 26) * 1.1) / (spec.massKg / 1250);
       this.yawRate -= waterPull * dt;
     }
 
@@ -208,65 +247,88 @@ export class VehiclePhysics {
     } else {
       this.rearTireHeat = Math.max(0, this.rearTireHeat - dt * (weather.wetness > 0.4 ? 0.45 : 0.18));
     }
-    rearGripSum *= 1.0 - this.rearTireHeat * 0.16;
+    rearGripSum *= 1.0 - this.rearTireHeat * 0.15;
 
-    // 5 передач для стокового хетчбека/купе (~96 км/год без Нітро)
-    const gearMaxSpeeds = [7.2, 12.2, 17.2, 22.0, 26.8];
+    // 5-ступенева КПП адаптована під максималку конкретного авто і рівень Двигуна!
+    const topMaxMs = spec.baseMaxSpeedMs * engineSpeedMult;
+    const gearRatios = [0.28, 0.47, 0.66, 0.84, 1.0];
     if (this.shiftCooldown > 0) this.shiftCooldown -= dt;
     const absFwd = Math.abs(vForward);
+
     if (this.shiftCooldown <= 0) {
-      if (this.gear < 5 && absFwd > gearMaxSpeeds[this.gear - 1] * 0.91 && ctrl.throttle > 0.3) {
+      const curGearMax = topMaxMs * gearRatios[this.gear - 1];
+      const prevGearMax = this.gear > 1 ? topMaxMs * gearRatios[this.gear - 2] : 0;
+      if (this.gear < 5 && absFwd > curGearMax * 0.91 && ctrl.throttle > 0.3) {
         this.gear++;
-        this.shiftCooldown = 0.25;
+        this.shiftCooldown = 0.24;
         this.justShifted = true;
-      } else if (this.gear > 1 && absFwd < gearMaxSpeeds[this.gear - 2] * 0.73) {
+        if (engineLvl >= 3) this.backfireTimer = 0.08;
+      } else if (this.gear > 1 && absFwd < prevGearMax * 0.73) {
         this.gear--;
-        this.shiftCooldown = 0.2;
+        this.shiftCooldown = 0.18;
       }
     }
-    const gearCap = gearMaxSpeeds[this.gear - 1];
-    const targetRpm = 900 + Math.min(1.05, absFwd / gearCap) * 6000 + ctrl.throttle * 400;
+
+    const gearCap = topMaxMs * gearRatios[this.gear - 1];
+    const targetRpm = 900 + Math.min(1.06, absFwd / Math.max(4, gearCap)) * 6200 + ctrl.throttle * 420;
     this.rpm += (targetRpm - this.rpm) * Math.min(1, dt * 13);
+
+    // Турбонаддув та фірмовий клапан скидання тиску (stu-tu-tu при вході в дрифт або скиданні газу!)
+    if (engineLvl >= 2) {
+      if (ctrl.throttle > 0.5 && absFwd > 6 && !ctrl.handbrake) {
+        const boostRate = 0.55 + engineLvl * 0.18;
+        this.turboBoost = Math.min(1, this.turboBoost + dt * boostRate);
+      } else {
+        if (this.turboBoost > 0.52 && this.flutterCooldown <= 0 && absFwd > 8) {
+          this.justTriggeredFlutter = true;
+          this.flutterCooldown = 0.65;
+          if (engineLvl >= 3) this.backfireTimer = 0.095;
+        }
+        this.turboBoost = Math.max(0, this.turboBoost - dt * 2.4);
+      }
+    } else {
+      this.turboBoost = 0;
+    }
 
     // Нітро
     this.isBoosting = ctrl.nitro && this.nitroCharge > 0.03 && ctrl.throttle > 0.1;
     if (this.isBoosting) {
-      this.nitroCharge = Math.max(0, this.nitroCharge - dt * 0.28);
+      this.nitroCharge = Math.max(0, this.nitroCharge - dt * 0.27);
     } else if (absFwd > 10) {
       this.nitroCharge = Math.min(1, this.nitroCharge + dt * 0.02);
     }
 
-    // Помірний, приємний розгін стартового авто (~96 км/год база, ~119 км/год з Нітро)
-    const maxSpeedMs = this.isBoosting ? 33.2 : 26.8;
-    const tractionGrip = (frontGripSum * 0.35 + rearGripSum * 0.65) * (1 - this.hydroplaneLevel * 0.45);
+    const maxSpeedMs = this.isBoosting ? topMaxMs * 1.22 : topMaxMs;
+    const tractionGrip = (frontGripSum * 0.35 + rearGripSum * 0.65) * (1 - this.hydroplaneLevel * 0.44);
     let longAccel = 0;
 
     if (ctrl.throttle > 0) {
       if (vForward >= -0.4) {
-        // ВАЖЛИВО: при пружному відскоку від стіни vForward може бути в діапазоні [-0.4 .. 0),
-        // тому обов'язково обмежуємо знизу нулем, інакше Math.pow(від'ємне, 1.65) дає NaN і вішає Web Audio / сцену!
         const speedRatio = Math.max(0, Math.min(1, vForward / maxSpeedMs));
         const torqueFactor = Math.max(0.05, 1.0 - Math.pow(speedRatio, 1.65) * 0.88);
-        const boostBonus = this.isBoosting ? 6.4 : 0;
-        longAccel += (9.4 * torqueFactor * Math.min(1.12, tractionGrip) + boostBonus) * ctrl.throttle;
+        const turboKick = 1.0 + this.turboBoost * (engineLvl - 1) * 0.05;
+        const boostBonus = this.isBoosting ? 7.2 : 0;
+        longAccel +=
+          (spec.baseAccel * engineTorqueMult * turboKick * torqueFactor * Math.min(1.15, tractionGrip) + boostBonus) *
+          ctrl.throttle;
       } else {
-        longAccel += 18.0 * ctrl.throttle;
+        longAccel += 19.0 * ctrl.throttle;
       }
     }
 
     if (ctrl.brake > 0) {
       if (vForward > 0.9) {
-        longAccel -= 18.5 * Math.min(1.1, frontGripSum) * (1 - this.hydroplaneLevel * 0.5) * ctrl.brake;
+        longAccel -= 19.5 * Math.min(1.12, frontGripSum) * (1 - this.hydroplaneLevel * 0.48) * ctrl.brake;
       } else {
-        const revCap = 8.5; // ~30 км/год задній хід
+        const revCap = 9.0;
         if (vForward > -revCap) {
-          longAccel -= 6.8 * ctrl.brake;
+          longAccel -= 7.2 * ctrl.brake;
         }
       }
     }
 
     if (ctrl.handbrake && Math.abs(vForward) > 0.6) {
-      longAccel -= Math.sign(vForward) * 7.2 * rearGripSum;
+      longAccel -= Math.sign(vForward) * 6.8 * rearGripSum;
     }
 
     const onSnowVerge =
@@ -274,25 +336,25 @@ export class VehiclePhysics {
       this.wheels[1].surface === 'snow_verge' ||
       this.wheels[2].surface === 'snow_verge' ||
       this.wheels[3].surface === 'snow_verge';
-    const rollingDrag = onSnowVerge ? 3.4 : puddleSubmersion > 0.3 && !weather.isIceMode ? 1.45 : 0.72;
-    const aeroDrag = 0.0075 * vForward * Math.abs(vForward);
+    const vergePenalty = onSnowVerge ? 3.8 * (1.25 - offroadFactor * 0.65) : 0;
+    const rollingDrag = 0.70 + vergePenalty + (puddleSubmersion > 0.3 && !weather.isIceMode ? 1.3 * (1.2 - offroadFactor * 0.5) : 0);
+    const aeroDrag = 0.0052 * vForward * Math.abs(vForward);
     vForward += (longAccel - Math.sign(vForward) * rollingDrag - aeroDrag) * dt;
     if (ctrl.throttle === 0 && ctrl.brake === 0 && Math.abs(vForward) < 0.14) {
       vForward = 0;
     }
 
-    // Перенос ваги між осями
     const realLongG = (vForward - this.prevForwardSpeed) / Math.max(dt, 0.001);
     this.prevForwardSpeed = vForward;
-    const weightShiftForward = Math.max(-0.26, Math.min(0.30, -realLongG * 0.02));
+    const weightShiftForward = Math.max(-0.26, Math.min(0.30, -realLongG * 0.019));
     const frontLoad = 1.0 + weightShiftForward;
     const rearLoad = 1.0 - weightShiftForward;
 
-    // Кермо зі спокійним центром та контрольованим входом у поворот
-    const speedSteerLimit = 1.0 / (1.0 + Math.abs(vForward) * 0.032);
+    // Гострота керма й стабільність у заносі залежать від класу авто (AE86 гострий, S15 тримає широкий дрифт, Charger важкий!)
+    const speedSteerLimit = 1.0 / (1.0 + Math.abs(vForward) * 0.028);
     const maxSteerRad = 0.58 * (0.44 + 0.56 * speedSteerLimit);
     const targetSteer = ctrl.steer * maxSteerRad;
-    this.steerAngle += (targetSteer - this.steerAngle) * Math.min(1, dt * 12.0);
+    this.steerAngle += (targetSteer - this.steerAngle) * Math.min(1, dt * 12.5);
 
     const hydroSteerPenalty = weather.isIceMode
       ? 1.0 - this.hydroplaneLevel * 0.45
@@ -302,19 +364,19 @@ export class VehiclePhysics {
     const reverseSign = vForward >= -0.2 ? 1 : -1;
 
     const baseTurnRate =
-      (-this.steerAngle * 3.65 * moveFactor * reverseSign) *
-      Math.min(1.2, frontGripSum * frontLoad) *
+      (-this.steerAngle * spec.turnAgility * susp.tarmacBonus * moveFactor * reverseSign) *
+      Math.min(1.25, frontGripSum * frontLoad) *
       hydroSteerPenalty;
 
     let driftYawBoost = 0;
     if (ctrl.handbrake && Math.abs(vForward) > 4.5 && Math.abs(ctrl.steer) > 0.05) {
-      driftYawBoost = -ctrl.steer * 1.25 * reverseSign;
-    } else if (ctrl.throttle > 0.5 && this.driftAngleDeg > 12 && Math.abs(ctrl.steer) > 0.05 && vForward > 5.5) {
-      driftYawBoost = -ctrl.steer * 0.45;
+      driftYawBoost = -ctrl.steer * 1.28 * spec.driftStability * reverseSign;
+    } else if (ctrl.throttle > 0.5 && this.driftAngleDeg > 11 && Math.abs(ctrl.steer) > 0.05 && vForward > 5.5) {
+      driftYawBoost = -ctrl.steer * 0.48 * spec.driftStability;
     }
 
     const targetYawRate = baseTurnRate + driftYawBoost;
-    const yawResponsiveness = ctrl.handbrake ? 7.2 : 9.8 * Math.max(0.35, frontGripSum * hydroSteerPenalty);
+    const yawResponsiveness = ctrl.handbrake ? 7.4 : 10.2 * Math.max(0.35, frontGripSum * hydroSteerPenalty);
     this.yawRate += (targetYawRate - this.yawRate) * Math.min(1, dt * yawResponsiveness);
     if (Math.abs(ctrl.steer) < 0.05 && !ctrl.handbrake) {
       this.yawRate *= Math.max(0, 1 - dt * 6.0);
@@ -334,11 +396,12 @@ export class VehiclePhysics {
     let newVForward = prevWorldVx * nFwdX + prevWorldVz * nFwdZ;
     let newVLateral = prevWorldVx * nRightX + prevWorldVz * nRightZ;
 
-    let lateralBite = (frontGripSum * frontLoad * 0.45 + rearGripSum * rearLoad * 0.55) * 18.5;
+    // Дрифт-кар S15 плавніше утримує занос під газом, а GT-R R34 швидше вирівнюється повним приводом!
+    let lateralBite = (frontGripSum * frontLoad * 0.45 + rearGripSum * rearLoad * 0.55) * 19.0;
     if (ctrl.handbrake) {
-      lateralBite *= 0.28;
-    } else if (this.driftAngleDeg > 14 && ctrl.throttle > 0.4) {
-      lateralBite *= 0.60;
+      lateralBite *= 0.27;
+    } else if (this.driftAngleDeg > 13 && ctrl.throttle > 0.4) {
+      lateralBite *= spec.id === 's15' ? 0.52 : spec.id === 'charger' ? 0.56 : 0.64;
     }
     lateralBite *= 1.0 - this.hydroplaneLevel * 0.68;
 
@@ -363,9 +426,9 @@ export class VehiclePhysics {
 
     for (let i = 0; i < 4; i++) {
       const isRear = i >= 2;
-      let slip = Math.min(1.4, Math.abs(newVLateral) / 8.2);
+      let slip = Math.min(1.4, Math.abs(newVLateral) / 8.0);
       if (isRear && ctrl.handbrake && speed > 3.5) slip = Math.max(slip, 1.0);
-      if (isRear && ctrl.throttle > 0.8 && absFwd < 6.5) slip = Math.max(slip, 0.55);
+      if (isRear && ctrl.throttle > 0.8 && absFwd < 6.5) slip = Math.max(slip, 0.55 * engineTorqueMult * 0.8);
       this.wheels[i].slipRatio = slip;
 
       const inWater = this.wheels[i].surface === 'puddle' && !weather.isIceMode;
@@ -373,7 +436,8 @@ export class VehiclePhysics {
     }
 
     if (this.isDrifting) {
-      const driftRate = (Math.abs(newVLateral) * 22 + speed * 4.5) * weather.driftMultiplier;
+      const s15Bonus = spec.id === 's15' ? 1.25 : 1.0;
+      const driftRate = (Math.abs(newVLateral) * 22 + speed * 4.5) * weather.driftMultiplier * s15Bonus;
       this.currentCombo += driftRate * dt;
       this.comboMultiplier = Math.min(5.0, this.comboMultiplier + dt * 0.20 * weather.driftMultiplier);
       this.nitroCharge = Math.min(1, this.nitroCharge + dt * 0.095);
@@ -387,8 +451,9 @@ export class VehiclePhysics {
       }
     }
 
-    const targetRoll = Math.max(-0.10, Math.min(0.10, -newVLateral * 0.011 - curLatG * 0.0015));
-    const targetPitch = Math.max(-0.07, Math.min(0.07, realLongG * 0.003));
+    const rollScale = 1.0 / susp.rollStiffness;
+    const targetRoll = Math.max(-0.11, Math.min(0.11, (-newVLateral * 0.010 - curLatG * 0.0014) * rollScale));
+    const targetPitch = Math.max(-0.075, Math.min(0.075, realLongG * 0.0028 * rollScale));
     this.bodyRoll += (targetRoll - this.bodyRoll) * Math.min(1, dt * 11);
     this.bodyPitch += (targetPitch - this.bodyPitch) * Math.min(1, dt * 11);
 
@@ -396,7 +461,6 @@ export class VehiclePhysics {
     this.heaveVel += springForce * dt;
     this.bodyHeave += this.heaveVel * dt;
 
-    // Залізний запобіжник проти будь-яких нескінченностей або NaN при подвійних затисканнях у кутах
     if (
       !Number.isFinite(this.x) ||
       !Number.isFinite(this.z) ||
@@ -410,7 +474,9 @@ export class VehiclePhysics {
   }
 
   private resolveWorldCollisions(layout: CityDistrictLayout): void {
-    const carRadius = 1.34;
+    const carRadius = Math.max(1.25, this.spec.width * 0.64);
+    // Важкі маслкари й позашляховики втрачають менше швидкості при контакті
+    const armorRetain = Math.min(0.97, 0.90 + this.spec.ramPower * 0.035);
 
     for (let i = 0; i < layout.buildings.length; i++) {
       const b = layout.buildings[i];
@@ -432,10 +498,10 @@ export class VehiclePhysics {
         const vn = this.vx * nx + this.vz * nz;
         if (vn < 0) {
           const impactSpeed = -vn;
-          this.vx -= nx * vn * 1.25;
-          this.vz -= nz * vn * 1.25;
-          this.vx *= 0.93;
-          this.vz *= 0.93;
+          this.vx -= nx * vn * 1.24;
+          this.vz -= nz * vn * 1.24;
+          this.vx *= armorRetain;
+          this.vz *= armorRetain;
 
           const cross = nx * this.vz - nz * this.vx;
           this.yawRate += Math.max(-3.0, Math.min(3.0, cross * 0.06));
@@ -472,8 +538,9 @@ export class VehiclePhysics {
         const vn = this.vx * nx + this.vz * nz;
         if (vn < 0) {
           const impactSpeed = -vn;
-          this.vx -= nx * vn * 1.38;
-          this.vz -= nz * vn * 1.38;
+          const bounce = 1.42 / Math.max(0.85, this.spec.ramPower * 0.8);
+          this.vx -= nx * vn * bounce;
+          this.vz -= nz * vn * bounce;
           this.collisionEvents.push({
             wx: pc.x + nx * 1.2,
             wz: pc.z + nz * 1.2,
@@ -493,7 +560,7 @@ export class VehiclePhysics {
       this.x = sign * bound;
       if (this.vx * sign > 0) {
         this.vx *= -0.35;
-        this.vz *= 0.92;
+        this.vz *= armorRetain;
         this.collisionEvents.push({
           wx: sign * layout.halfExtent,
           wz: this.z,
@@ -510,7 +577,7 @@ export class VehiclePhysics {
       this.z = sign * bound;
       if (this.vz * sign > 0) {
         this.vz *= -0.35;
-        this.vx *= 0.92;
+        this.vx *= armorRetain;
         this.collisionEvents.push({
           wx: this.x,
           wz: sign * layout.halfExtent,

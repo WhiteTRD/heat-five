@@ -248,8 +248,9 @@ export class CityDistrictRenderer {
     );
     this.group.add(mergedStripes);
 
-    // Злиті припарковані воксельні авто
+    // Злиті припарковані воксельні авто + Токійський неон та дерева сакури!
     this.buildBatchedParkedCars(layout.parkedCars);
+    this.buildTokyoAtmosphereBatch(layout);
 
     // Воксельні конуси та бар'єри
     const coneCount = propsSystem.props.filter((p) => p.kind === 'cone').length;
@@ -404,6 +405,109 @@ export class CityDistrictRenderer {
     }
   }
 
+  private buildTokyoAtmosphereBatch(layout: CityDistrictLayout): void {
+    // 1. Вертикальні японські неонові вивіски на кутах будівель (1 InstancedMesh!)
+    const signPositions: { x: number; y: number; z: number; hex: number; sx: number; sy: number; sz: number }[] = [];
+    const neonSignColors = [0x22d3ee, 0xf43f5e, 0xfbbf24, 0xc084fc, 0x38bdf8];
+
+    // 2. Квітучі дерева сакури вздовж тротуарів (1 злитий стовбур + 1 InstancedMesh крон!)
+    const trunkGeos: THREE.BufferGeometry[] = [];
+    const canopyTransforms: { x: number; y: number; z: number; s: number; hex: number }[] = [];
+    const sakuraPalette = [0xf9a8d4, 0xf472b6, 0xfbcfe8];
+
+    for (let i = 0; i < layout.buildings.length; i++) {
+      const b = layout.buildings[i];
+      const cx = (b.minX + b.maxX) * 0.5;
+      const cz = (b.minZ + b.maxZ) * 0.5;
+
+      // Вертикальні неонові лайтбокси на фасадах у стилі Shibuya / Shinjuku
+      signPositions.push({
+        x: b.maxX + 0.14,
+        y: 2.55,
+        z: b.maxZ - 2.2,
+        hex: neonSignColors[i % neonSignColors.length],
+        sx: 0.22,
+        sy: 2.35,
+        sz: 0.62,
+      });
+      signPositions.push({
+        x: b.minX - 0.14,
+        y: 2.35,
+        z: b.maxZ - 3.6,
+        hex: neonSignColors[(i + 2) % neonSignColors.length],
+        sx: 0.22,
+        sy: 1.95,
+        sz: 0.56,
+      });
+
+      // Акуратні дерева сакури посередині тротуарів (не заважають дрифту по дорозі!)
+      const treeSpots: [number, number][] = [
+        [b.sidewalkMaxX - 1.15, cz],
+        [cx, b.sidewalkMaxZ - 1.15],
+      ];
+      for (let ti = 0; ti < treeSpots.length; ti++) {
+        const [tx, tz] = treeSpots[ti];
+        const tg = new THREE.BoxGeometry(0.32, 1.95, 0.32);
+        tg.translate(tx, 1.05, tz);
+        trunkGeos.push(tg);
+
+        const cHex = sakuraPalette[(i + ti) % sakuraPalette.length];
+        canopyTransforms.push({ x: tx, y: 2.55, z: tz, s: 1.85, hex: cHex });
+        canopyTransforms.push({ x: tx + 0.45, y: 2.25, z: tz + 0.35, s: 1.25, hex: cHex });
+        canopyTransforms.push({ x: tx - 0.42, y: 2.32, z: tz - 0.30, s: 1.30, hex: cHex });
+      }
+    }
+
+    const signGeo = new THREE.BoxGeometry(1, 1, 1);
+    const signInst = new THREE.InstancedMesh(
+      signGeo,
+      new THREE.MeshBasicMaterial({ color: 0xffffff }),
+      signPositions.length
+    );
+    const col = new THREE.Color();
+    for (let i = 0; i < signPositions.length; i++) {
+      const s = signPositions[i];
+      this.dummy.position.set(s.x, s.y, s.z);
+      this.dummy.rotation.set(0, 0, 0);
+      this.dummy.scale.set(s.sx, s.sy, s.sz);
+      this.dummy.updateMatrix();
+      signInst.setMatrixAt(i, this.dummy.matrix);
+      col.setHex(s.hex);
+      signInst.setColorAt(i, col);
+    }
+    signInst.instanceMatrix.needsUpdate = true;
+    if (signInst.instanceColor) signInst.instanceColor.needsUpdate = true;
+    this.group.add(signInst);
+
+    this.group.add(
+      new THREE.Mesh(
+        mergeGeometries(trunkGeos),
+        new THREE.MeshStandardMaterial({ color: 0x2c2024, roughness: 0.9 })
+      )
+    );
+
+    const canopyGeo = new THREE.BoxGeometry(1, 0.82, 1);
+    const canopyInst = new THREE.InstancedMesh(
+      canopyGeo,
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72, emissive: 0x2a0f1d }),
+      canopyTransforms.length
+    );
+    for (let i = 0; i < canopyTransforms.length; i++) {
+      const c = canopyTransforms[i];
+      this.dummy.position.set(c.x, c.y, c.z);
+      this.dummy.rotation.set(0, (i * 0.6) % 1.5, 0);
+      this.dummy.scale.set(c.s, 1, c.s);
+      this.dummy.updateMatrix();
+      canopyInst.setMatrixAt(i, this.dummy.matrix);
+      col.setHex(c.hex);
+      canopyInst.setColorAt(i, col);
+    }
+    canopyInst.instanceMatrix.needsUpdate = true;
+    if (canopyInst.instanceColor) canopyInst.instanceColor.needsUpdate = true;
+    this.group.add(canopyInst);
+    this.dummy.scale.set(1, 1, 1);
+  }
+
   applyWeather(weather: WeatherPreset): void {
     this.roadUniforms.uPuddleCoverage.value = weather.puddleCoverage;
     this.roadUniforms.uWetness.value = weather.wetness;
@@ -436,10 +540,19 @@ export class CityDistrictRenderer {
     this.barrierInstanced.instanceMatrix.needsUpdate = true;
   }
 
-  updateTimeAndCar(elapsed: number, carX: number, carZ: number, carYaw: number): void {
+  updateTimeAndCar(
+    elapsed: number,
+    carX: number,
+    carZ: number,
+    carYaw: number,
+    neonHex = 0x000000,
+    neonStrength = 0
+  ): void {
     this.roadUniforms.uTime.value = elapsed;
     this.roadUniforms.uCarPos.value.set(carX, carZ);
     this.roadUniforms.uCarFwd.value.set(-Math.sin(carYaw), -Math.cos(carYaw));
+    this.roadUniforms.uNeonColor.value.setHex(neonHex);
+    this.roadUniforms.uNeonStrength.value = neonStrength;
   }
 }
 

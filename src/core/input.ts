@@ -10,6 +10,7 @@ export interface ControlState {
 
 export interface InputActions {
   onToggleCamera?: () => void;
+  onToggleGarage?: () => void;
   onSelectWeather?: (index: number) => void;
   onCycleTires?: () => void;
   onResetCar?: () => void;
@@ -38,6 +39,7 @@ export class InputManager {
         e.preventDefault();
       }
       if (!e.repeat) {
+        if (e.code === 'KeyG') this.actions.onToggleGarage?.();
         if (e.code === 'KeyC') this.actions.onToggleCamera?.();
         if (e.code === 'Digit1') this.actions.onSelectWeather?.(0);
         if (e.code === 'Digit2') this.actions.onSelectWeather?.(1);

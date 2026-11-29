@@ -2,10 +2,11 @@ import { ControlState } from '../core/input';
 import { VehiclePhysics } from '../physics/vehiclePhysics';
 
 /**
- * Безвідмовний процедурний звуковий рушій на Web Audio API:
- * - Захист усіх AudioParam від нескінченних/NaN значень
- * - Обмеження частоти імпульсів зіткнень (cooldown 45 мс) та автоматичне очищення вузлів (onended -> disconnect),
- *   щоб при серії ударів об стіни/конуси аудіо-потік iOS Safari ніколи не захлинався.
+ * Звуковий рушій на Web Audio API із характером під кожне авто та рівень прокачки:
+ * - Різний тембр мотора: басовитий V8 для Dom's Charger 70, високообертовий JDM 4-цил. для AE86/S15,
+ *   оксамитова рядна «шістка» RB26 для Skyline GT-34!
+ * - На рівнях Двигуна 2–5 додається свист турбіни/компресора під газом та легендарний
+ *   клапан перепуску «stu-tu-tu» (turbo flutter) при скиданні газу і вході в дрифт!
  */
 export class ProceduralSoundEngine {
   private ctx: AudioContext | null = null;
@@ -16,11 +17,15 @@ export class ProceduralSoundEngine {
   private engineFilter: BiquadFilterNode | null = null;
   private engineGain: GainNode | null = null;
 
+  private turboSpoolOsc: OscillatorNode | null = null;
+  private turboSpoolGain: GainNode | null = null;
+
   private screechGain: GainNode | null = null;
   private screechFilter: BiquadFilterNode | null = null;
   private waterSprayGain: GainNode | null = null;
   private nitroWhineOsc: OscillatorNode | null = null;
   private nitroGain: GainNode | null = null;
+  private sharedNoiseBuffer: AudioBuffer | null = null;
 
   public muted = false;
   private initialized = false;
@@ -80,11 +85,24 @@ export class ProceduralSoundEngine {
       this.engineFilter = filter;
       this.engineGain = engGain;
 
+      // Тонкий свист турбіни / механічного нагнітача при розгоні на прокачаних моторах
+      const spoolOsc = ctx.createOscillator();
+      spoolOsc.type = 'sine';
+      spoolOsc.frequency.value = 1400;
+      const spoolGain = ctx.createGain();
+      spoolGain.gain.value = 0;
+      spoolOsc.connect(spoolGain);
+      spoolGain.connect(master);
+      spoolOsc.start();
+      this.turboSpoolOsc = spoolOsc;
+      this.turboSpoolGain = spoolGain;
+
       const noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
       const data = noiseBuf.getChannelData(0);
       for (let i = 0; i < data.length; i++) {
         data[i] = Math.random() * 2 - 1;
       }
+      this.sharedNoiseBuffer = noiseBuf;
 
       const screechSrc = ctx.createBufferSource();
       screechSrc.buffer = noiseBuf;
@@ -139,7 +157,7 @@ export class ProceduralSoundEngine {
 
       this.initialized = true;
     } catch {
-      // Якщо браузер обмежив Web Audio — гра продовжує працювати без жодних зависань
+      // ignore restricted audio environments
     }
   }
 
@@ -164,13 +182,28 @@ export class ProceduralSoundEngine {
       const safeRpm = Number.isFinite(car.rpm) ? Math.max(600, Math.min(9000, car.rpm)) : 900;
       const safeKmh = Number.isFinite(car.speedKmh) ? Math.max(0, Math.min(300, car.speedKmh)) : 0;
 
-      const baseFreq = 36 + (safeRpm / 7500) * 140;
-      this.safeSetTarget(this.engineOscMain?.frequency, baseFreq, now, 0.03);
-      this.safeSetTarget(this.engineOscSub?.frequency, baseFreq * 0.5, now, 0.03);
+      // Індивідуальний тембр двигуна під клас авто
+      const id = car.spec.id;
+      const pitchMult = id === 'charger' ? 0.74 : id === 'raptor' ? 0.82 : id === 'ae86' ? 1.12 : 1.0;
+      const baseFreq = (34 + (safeRpm / 7500) * 144) * pitchMult;
 
-      const cutoff = 240 + (safeRpm / 7500) * 1400 + ctrl.throttle * 600;
+      this.safeSetTarget(this.engineOscMain?.frequency, baseFreq, now, 0.03);
+      this.safeSetTarget(this.engineOscSub?.frequency, baseFreq * (id === 'charger' ? 0.48 : 0.5), now, 0.03);
+
+      const cutoff = 230 + (safeRpm / 7500) * 1450 + ctrl.throttle * 620;
       this.safeSetTarget(this.engineFilter?.frequency, cutoff, now, 0.04);
       this.safeSetTarget(this.engineGain?.gain, 0.17 + ctrl.throttle * 0.13, now, 0.05);
+
+      // Свист турбіни / компресора Blower пропорційно тиску наддуву та рівню двигуна!
+      const engLvl = car.tuning.engineLevel;
+      const spoolVol = engLvl >= 2 ? car.turboBoost * (0.015 + (engLvl - 1) * 0.012) : 0;
+      const spoolFreq = id === 'charger' ? 950 + car.turboBoost * 1150 : 1550 + car.turboBoost * 1650;
+      this.safeSetTarget(this.turboSpoolGain?.gain, spoolVol, now, 0.04);
+      this.safeSetTarget(this.turboSpoolOsc?.frequency, spoolFreq, now, 0.04);
+
+      if (car.justTriggeredFlutter && engLvl >= 2 && id !== 'charger') {
+        this.playTurboFlutter(engLvl);
+      }
 
       const maxSlip = Math.max(car.wheels[2].slipRatio || 0, car.wheels[3].slipRatio || 0);
       const totalSpray =
@@ -194,7 +227,7 @@ export class ProceduralSoundEngine {
       this.safeSetTarget(this.nitroWhineOsc?.frequency, 700 + safeKmh * 4.2, now, 0.06);
 
       if (car.justShifted && safeKmh > 30) {
-        this.playImpulse(130, 0.07, 0.16);
+        this.playImpulse(engLvl >= 3 ? 155 : 125, 0.075, engLvl >= 3 ? 0.22 : 0.14);
       }
 
       for (const ev of car.collisionEvents) {
@@ -208,14 +241,54 @@ export class ProceduralSoundEngine {
         this.playImpulse(390 + Math.random() * 140, 0.055, Math.min(0.20, coneHits * 0.07));
       }
     } catch {
-      // Ігноруємо можливі помилки аудіо-контексту, щоб рендер ніколи не зупинявся
+      // safe fallback
     }
+  }
+
+  /**
+   * Синтезує фірмовий JDM перепускний звук турбіни «stu-tu-tu-tu» при скиданні газу!
+   */
+  private playTurboFlutter(engineLvl: number): void {
+    if (!this.ctx || !this.masterGain || !this.sharedNoiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    const pulses = Math.min(4, 1 + engineLvl);
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.sharedNoiseBuffer;
+
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(2600, now);
+    bp.frequency.exponentialRampToValueAtTime(1450, now + pulses * 0.058);
+    bp.Q.value = 5.5;
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+
+    const baseVol = 0.06 + (engineLvl - 2) * 0.032;
+    for (let i = 0; i < pulses; i++) {
+      const t0 = now + i * 0.055;
+      const peak = baseVol * Math.pow(0.74, i);
+      g.gain.setValueAtTime(0.002, t0);
+      g.gain.linearRampToValueAtTime(peak, t0 + 0.016);
+      g.gain.exponentialRampToValueAtTime(0.002, t0 + 0.050);
+    }
+
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.masterGain);
+    src.onended = () => {
+      src.disconnect();
+      bp.disconnect();
+      g.disconnect();
+    };
+    src.start(now);
+    src.stop(now + pulses * 0.06 + 0.02);
   }
 
   private playImpulse(freq: number, duration: number, volume: number): void {
     if (!this.ctx || !this.masterGain || this.muted) return;
     const now = this.ctx.currentTime;
-    // Не більше 1 ударного звуку на 45 мс — нуль перевантаження аудіо-потоку при вльоті в групу конусів!
     if (now - this.lastImpulseTime < 0.045) return;
     const safeVol = Math.max(0.002, Math.min(0.5, volume));
     if (!Number.isFinite(freq) || !Number.isFinite(safeVol)) return;

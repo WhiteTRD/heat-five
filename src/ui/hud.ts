@@ -1,5 +1,16 @@
 import { VehiclePhysics } from '../physics/vehiclePhysics';
 import { CameraMode } from '../rendering/cameraRig';
+import {
+  AERO_STAGE_NAMES,
+  AeroStage,
+  CAR_CATALOG,
+  NEON_PRESETS,
+  PAINT_SWATCHES,
+  RIM_STYLES,
+  SUSPENSION_INFO,
+  SuspensionPreset,
+  TuningConfig,
+} from '../vehicles/carCatalog';
 import { TIRE_COMPOUNDS, TireCompound, WEATHER_PRESETS, WeatherPreset } from '../world/weatherPresets';
 import { ScreenRotationMode } from './touchControls';
 
@@ -11,11 +22,15 @@ export interface HudCallbacks {
   onResetCar: () => void;
   onCycleRotation: () => void;
   onToggleFullscreen: () => void;
+  onTuningChange: (next: TuningConfig) => void;
+  onGarageOpenChange: (open: boolean) => void;
 }
 
 export class GameHud {
   private root: HTMLElement;
   private envPanelEl!: HTMLElement;
+  private garageModalEl!: HTMLElement;
+  private garageBtnEl!: HTMLButtonElement;
   private drawerToggleBtn!: HTMLButtonElement;
   private rotateBtnEl!: HTMLButtonElement;
   private fsBtnEl!: HTMLButtonElement;
@@ -32,14 +47,21 @@ export class GameHud {
   private cameraBtnEl!: HTMLButtonElement;
   private muteBtnEl!: HTMLButtonElement;
   private tireBtnEl!: HTMLButtonElement;
-  private tireDescEl!: HTMLElement;
+  private tireGarageBtnEl!: HTMLButtonElement;
   private weatherSubtitleEl!: HTMLElement;
   private weatherBtns: HTMLButtonElement[] = [];
   private wheelDots: HTMLElement[] = [];
-  private mobileDrawerOpen = false;
-  private iosTipTimer: number | null = null;
 
-  constructor(mount: HTMLElement, cb: HudCallbacks) {
+  private mobileDrawerOpen = false;
+  public isGarageOpen = false;
+  private iosTipTimer: number | null = null;
+  private currentTuning!: TuningConfig;
+  private callbacks: HudCallbacks;
+
+  constructor(mount: HTMLElement, initialTuning: TuningConfig, cb: HudCallbacks) {
+    this.currentTuning = { ...initialTuning };
+    this.callbacks = cb;
+
     this.root = document.createElement('div');
     this.root.className = 'hf-hud';
     this.root.innerHTML = `
@@ -47,7 +69,8 @@ export class GameHud {
         <div class="hf-panel hf-env-panel" id="hf-env-panel">
           <div class="hf-brand-row">
             <span class="hf-badge">HEAT FIVE</span>
-            <button class="hf-fs-btn" id="hf-fs-btn" type="button" title="На весь екран без адресного рядка">⛶ Екран</button>
+            <button class="hf-garage-trigger" id="hf-garage-btn" type="button">🔧 Тюнінг [G]</button>
+            <button class="hf-fs-btn" id="hf-fs-btn" type="button" title="На весь екран">⛶</button>
             <button class="hf-rotate-btn" id="hf-rotate-btn" type="button" title="Повернути екран">↻</button>
             <button class="hf-drawer-toggle" id="hf-drawer-toggle" type="button">⚙</button>
           </div>
@@ -57,7 +80,6 @@ export class GameHud {
             <div class="hf-weather-sub" id="hf-weather-sub"></div>
             <div class="hf-tire-row">
               <button class="hf-chip-btn" id="hf-tire-btn" type="button"></button>
-              <span class="hf-tire-desc" id="hf-tire-desc"></span>
             </div>
             <div class="hf-mobile-quick-actions">
               <button class="hf-small-btn" id="hf-cam-btn-mob" type="button">Камера</button>
@@ -120,17 +142,71 @@ export class GameHud {
         </div>
       </div>
 
+      <!-- ІНТЕРАКТИВНИЙ ШОУРУМ ГАРАЖ / ТЮНІНГ (Tokyo Drift / Underground стиль) -->
+      <div class="hf-garage-sheet" id="hf-garage-sheet">
+        <div class="hf-garage-header">
+          <div>
+            <div class="hf-garage-kicker" id="hf-g-vibe">TOKYO DRIFT</div>
+            <div class="hf-garage-car-title" id="hf-g-title">Tokyo Silvia S15</div>
+            <div class="hf-garage-car-sub" id="hf-g-sub"></div>
+          </div>
+          <button class="hf-garage-drive-btn" id="hf-g-close" type="button">▶ У ЗАЇЗД</button>
+        </div>
+
+        <div class="hf-garage-cars-row" id="hf-g-cars"></div>
+
+        <div class="hf-garage-stats" id="hf-g-stats"></div>
+
+        <div class="hf-garage-section">
+          <div class="hf-g-sec-head">
+            <span>ДВИГУН І ТУРБО</span>
+            <span class="hf-g-highlight" id="hf-g-eng-info"></span>
+          </div>
+          <div class="hf-g-pills" id="hf-g-engine"></div>
+        </div>
+
+        <div class="hf-garage-section">
+          <div class="hf-g-sec-head">
+            <span>ОБВІС ТА АЕРОДИНАМІКА</span>
+            <span class="hf-g-highlight" id="hf-g-aero-info"></span>
+          </div>
+          <div class="hf-g-pills" id="hf-g-aero"></div>
+        </div>
+
+        <div class="hf-garage-section">
+          <div class="hf-g-sec-head">
+            <span>ПІДВІСКА Й КЛІРЕНС</span>
+          </div>
+          <div class="hf-g-pills" id="hf-g-susp"></div>
+        </div>
+
+        <div class="hf-garage-section hf-g-split-row">
+          <div>
+            <div class="hf-g-sec-head"><span>ФАРБА ЛАК</span></div>
+            <div class="hf-swatches" id="hf-g-paints"></div>
+          </div>
+          <div>
+            <div class="hf-g-sec-head"><span>НЕОН ДНИЩА</span></div>
+            <div class="hf-swatches" id="hf-g-neons"></div>
+          </div>
+        </div>
+
+        <div class="hf-garage-section hf-g-bottom-opts">
+          <button class="hf-chip-btn" id="hf-g-rim-btn" type="button"></button>
+          <button class="hf-chip-btn" id="hf-g-tire-btn" type="button"></button>
+        </div>
+      </div>
+
       <div class="hf-ios-tip" id="hf-ios-tip">
-        Щоб прибрати рамки браузера Safari на iPhone: натисни <b>Поділитися ⬆</b> → <b>На початковий екран</b> (гра відкриється на 100% екрана як додаток!).
+        Щоб прибрати рамки браузера Safari на iPhone: натисни <b>Поділитися ⬆</b> → <b>На початковий екран</b> (гра відкриється на 100% екрана!).
       </div>
 
       <div class="hf-surface-alert" id="hf-surface-alert"></div>
 
       <div class="hf-bottom-bar hf-desktop-only">
         <div class="hf-panel hf-controls-hint">
-          <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> або <kbd>↑</kbd><kbd>←</kbd><kbd>↓</kbd><kbd>→</kbd> — Керування</div>
-          <div><kbd>Пробіл</kbd> — Ручник (Дрифт) &nbsp;·&nbsp; <kbd>Shift</kbd> — Нітро</div>
-          <div><kbd>1</kbd>–<kbd>4</kbd> — Погода/Сезон &nbsp;·&nbsp; <kbd>T</kbd> — Шини &nbsp;·&nbsp; <kbd>C</kbd> — Камера</div>
+          <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> — Керування &nbsp;·&nbsp; <kbd>Пробіл</kbd> — Ручник &nbsp;·&nbsp; <kbd>Shift</kbd> — Нітро</div>
+          <div><kbd>G</kbd> — <b>Гараж і Тюнінг (5 авто)</b> &nbsp;·&nbsp; <kbd>1</kbd>–<kbd>4</kbd> — Погода &nbsp;·&nbsp; <kbd>C</kbd> — Камера</div>
         </div>
       </div>
     `;
@@ -138,11 +214,15 @@ export class GameHud {
     mount.appendChild(this.root);
 
     this.envPanelEl = this.root.querySelector('#hf-env-panel')!;
+    this.garageModalEl = this.root.querySelector('#hf-garage-sheet')!;
+    this.garageBtnEl = this.root.querySelector('#hf-garage-btn') as HTMLButtonElement;
     this.drawerToggleBtn = this.root.querySelector('#hf-drawer-toggle') as HTMLButtonElement;
     this.rotateBtnEl = this.root.querySelector('#hf-rotate-btn') as HTMLButtonElement;
     this.fsBtnEl = this.root.querySelector('#hf-fs-btn') as HTMLButtonElement;
     this.iosTipEl = this.root.querySelector('#hf-ios-tip')!;
 
+    this.garageBtnEl.addEventListener('click', () => this.toggleGarage());
+    this.root.querySelector('#hf-g-close')!.addEventListener('click', () => this.toggleGarage(false));
     this.rotateBtnEl.addEventListener('click', () => cb.onCycleRotation());
     this.fsBtnEl.addEventListener('click', () => cb.onToggleFullscreen());
     this.iosTipEl.addEventListener('click', () => this.iosTipEl.classList.remove('show'));
@@ -176,7 +256,7 @@ export class GameHud {
     this.cameraBtnEl = this.root.querySelector('#hf-cam-btn') as HTMLButtonElement;
     this.muteBtnEl = this.root.querySelector('#hf-mute-btn') as HTMLButtonElement;
     this.tireBtnEl = this.root.querySelector('#hf-tire-btn') as HTMLButtonElement;
-    this.tireDescEl = this.root.querySelector('#hf-tire-desc')!;
+    this.tireGarageBtnEl = this.root.querySelector('#hf-g-tire-btn') as HTMLButtonElement;
     this.weatherSubtitleEl = this.root.querySelector('#hf-weather-sub')!;
     this.wheelDots = [0, 1, 2, 3].map((i) => this.root.querySelector(`#hf-w-${i}`) as HTMLElement);
 
@@ -185,12 +265,192 @@ export class GameHud {
     const resetMobBtn = this.root.querySelector('#hf-reset-btn-mob') as HTMLButtonElement;
 
     this.tireBtnEl.addEventListener('click', () => cb.onCycleTires());
+    this.tireGarageBtnEl.addEventListener('click', () => cb.onCycleTires());
     this.cameraBtnEl.addEventListener('click', () => cb.onToggleCamera());
     camMobBtn.addEventListener('click', () => cb.onToggleCamera());
     this.muteBtnEl.addEventListener('click', () => cb.onToggleMute());
     muteMobBtn.addEventListener('click', () => cb.onToggleMute());
     this.root.querySelector('#hf-reset-btn')!.addEventListener('click', () => cb.onResetCar());
     resetMobBtn.addEventListener('click', () => cb.onResetCar());
+
+    this.buildGarageControls();
+    this.renderGarageState();
+  }
+
+  public toggleGarage(force?: boolean): void {
+    this.isGarageOpen = force !== undefined ? force : !this.isGarageOpen;
+    this.root.classList.toggle('garage-open', this.isGarageOpen);
+    this.garageModalEl.classList.toggle('open', this.isGarageOpen);
+    this.garageBtnEl.classList.toggle('active', this.isGarageOpen);
+    if (this.isGarageOpen) {
+      this.mobileDrawerOpen = false;
+      this.envPanelEl.classList.remove('drawer-open');
+      this.drawerToggleBtn.textContent = '⚙';
+    }
+    this.callbacks.onGarageOpenChange(this.isGarageOpen);
+  }
+
+  private buildGarageControls(): void {
+    // 1. Картки 5 авто
+    const carsRow = this.root.querySelector('#hf-g-cars')!;
+    CAR_CATALOG.forEach((c, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'hf-car-pill';
+      btn.textContent = c.name;
+      btn.addEventListener('click', () => {
+        this.currentTuning = {
+          ...this.currentTuning,
+          carIndex: idx,
+          paintIndex: c.defaultPaintIdx,
+          neonIndex: c.defaultNeonIdx,
+          suspension: c.id === 'raptor' ? 'rally' : 'street',
+        };
+        this.emitTuning();
+      });
+      carsRow.appendChild(btn);
+    });
+
+    // 2. Рівні Двигуна 1..5
+    const engRow = this.root.querySelector('#hf-g-engine')!;
+    for (let lvl = 1; lvl <= 5; lvl++) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'hf-opt-pill';
+      btn.textContent = lvl === 1 ? 'Lvl 1 Сток' : lvl <= 3 ? `Lvl ${lvl} Street` : `Lvl ${lvl} Turbo`;
+      btn.addEventListener('click', () => {
+        this.currentTuning = { ...this.currentTuning, engineLevel: lvl };
+        this.emitTuning();
+      });
+      engRow.appendChild(btn);
+    }
+
+    // 3. Обвіси 0..3
+    const aeroRow = this.root.querySelector('#hf-g-aero')!;
+    ([0, 1, 2, 3] as AeroStage[]).forEach((st) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'hf-opt-pill';
+      btn.textContent = st === 0 ? 'Сток' : st === 1 ? 'Street Lip' : st === 2 ? 'Drift Kit' : 'Widebody GT';
+      btn.addEventListener('click', () => {
+        this.currentTuning = { ...this.currentTuning, aeroStage: st };
+        this.emitTuning();
+      });
+      aeroRow.appendChild(btn);
+    });
+
+    // 4. Підвіска
+    const suspRow = this.root.querySelector('#hf-g-susp')!;
+    (['stance', 'street', 'rally'] as SuspensionPreset[]).forEach((sp) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'hf-opt-pill';
+      btn.textContent = SUSPENSION_INFO[sp].name;
+      btn.addEventListener('click', () => {
+        this.currentTuning = { ...this.currentTuning, suspension: sp };
+        this.emitTuning();
+      });
+      suspRow.appendChild(btn);
+    });
+
+    // 5. Кольори кузова
+    const paintRow = this.root.querySelector('#hf-g-paints')!;
+    PAINT_SWATCHES.forEach((sw, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'hf-swatch-dot';
+      btn.title = sw.name;
+      btn.style.background = `#${sw.bodyHex.toString(16).padStart(6, '0')}`;
+      btn.addEventListener('click', () => {
+        this.currentTuning = { ...this.currentTuning, paintIndex: idx };
+        this.emitTuning();
+      });
+      paintRow.appendChild(btn);
+    });
+
+    // 6. Неон днища
+    const neonRow = this.root.querySelector('#hf-g-neons')!;
+    NEON_PRESETS.forEach((np, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'hf-swatch-dot neon';
+      btn.title = np.name;
+      btn.style.background = idx === 0 ? '#1e293b' : np.cssColor;
+      if (idx === 0) btn.textContent = '×';
+      btn.addEventListener('click', () => {
+        this.currentTuning = { ...this.currentTuning, neonIndex: idx };
+        this.emitTuning();
+      });
+      neonRow.appendChild(btn);
+    });
+
+    // 7. Диски
+    const rimBtn = this.root.querySelector('#hf-g-rim-btn') as HTMLButtonElement;
+    rimBtn.addEventListener('click', () => {
+      this.currentTuning = {
+        ...this.currentTuning,
+        rimIndex: (this.currentTuning.rimIndex + 1) % RIM_STYLES.length,
+      };
+      this.emitTuning();
+    });
+  }
+
+  private emitTuning(): void {
+    this.renderGarageState();
+    this.callbacks.onTuningChange({ ...this.currentTuning });
+  }
+
+  private renderGarageState(): void {
+    const t = this.currentTuning;
+    const spec = CAR_CATALOG[t.carIndex];
+    const topKmh = Math.round(spec.baseMaxSpeedMs * (1 + (t.engineLevel - 1) * 0.122) * 3.6);
+
+    this.root.querySelector('#hf-g-vibe')!.textContent = spec.vibeTag;
+    this.root.querySelector('#hf-g-title')!.textContent = spec.name;
+    this.root.querySelector('#hf-g-sub')!.textContent = spec.subtitle;
+
+    const turboNote =
+      t.engineLevel >= 3
+        ? spec.id === 'charger'
+          ? ` · Blower V8 · ${topKmh} км/г`
+          : ` · FMIC + Stu-tu-tu · ${topKmh} км/г`
+        : `${topKmh} км/г макс`;
+    this.root.querySelector('#hf-g-eng-info')!.textContent = turboNote;
+    this.root.querySelector('#hf-g-aero-info')!.textContent = AERO_STAGE_NAMES[t.aeroStage];
+
+    const rimBtn = this.root.querySelector('#hf-g-rim-btn')!;
+    rimBtn.textContent = `Диски: ${RIM_STYLES[t.rimIndex].name}`;
+
+    // Живі смужки характеристик з урахуванням апгрейдів!
+    const spdStat = Math.min(10, spec.uiStats.speed + (t.engineLevel - 1) * 0.9);
+    const drfStat = Math.min(10, spec.uiStats.drift + t.aeroStage * 0.35);
+    const offStat = Math.min(
+      10,
+      spec.uiStats.offroad + (t.suspension === 'rally' ? 2.2 : t.suspension === 'stance' ? -1.2 : 0)
+    );
+    const armStat = spec.uiStats.armor;
+
+    const statsEl = this.root.querySelector('#hf-g-stats')!;
+    const barHtml = (label: string, val: number, col: string) => `
+      <div class="hf-stat-item">
+        <span>${label}</span>
+        <div class="hf-stat-track"><div class="hf-stat-fill" style="width:${Math.max(10, val * 10)}%;background:${col}"></div></div>
+      </div>
+    `;
+    statsEl.innerHTML =
+      barHtml('Швидкість', spdStat, '#38bdf8') +
+      barHtml('Дрифт', drfStat, '#fbbf24') +
+      barHtml('Бездоріжжя', offStat, '#4ade80') +
+      barHtml('Маса / Таран', armStat, '#fb7185');
+
+    // Підсвічування активних пігулок
+    this.root.querySelectorAll('#hf-g-cars .hf-car-pill').forEach((el, i) => el.classList.toggle('active', i === t.carIndex));
+    this.root.querySelectorAll('#hf-g-engine .hf-opt-pill').forEach((el, i) => el.classList.toggle('active', i + 1 === t.engineLevel));
+    this.root.querySelectorAll('#hf-g-aero .hf-opt-pill').forEach((el, i) => el.classList.toggle('active', i === t.aeroStage));
+    const suspKeys: SuspensionPreset[] = ['stance', 'street', 'rally'];
+    this.root.querySelectorAll('#hf-g-susp .hf-opt-pill').forEach((el, i) => el.classList.toggle('active', suspKeys[i] === t.suspension));
+    this.root.querySelectorAll('#hf-g-paints .hf-swatch-dot').forEach((el, i) => el.classList.toggle('active', i === t.paintIndex));
+    this.root.querySelectorAll('#hf-g-neons .hf-swatch-dot').forEach((el, i) => el.classList.toggle('active', i === t.neonIndex));
   }
 
   showIosFullscreenTip(): void {
@@ -212,7 +472,7 @@ export class GameHud {
     this.weatherBtns.forEach((b, i) => b.classList.toggle('active', i === weatherIdx));
     this.weatherSubtitleEl.textContent = weather.subtitle;
     this.tireBtnEl.textContent = `Шини: ${tires.name}`;
-    this.tireDescEl.textContent = tires.shortDesc;
+    this.tireGarageBtnEl.textContent = `Шини: ${tires.name}`;
 
     const camText = camMode === 'fixed' ? 'Камера: Фікс' : 'Камера: За авто';
     const muteText = muted ? 'Звук: Вимк' : 'Звук: Увімк';

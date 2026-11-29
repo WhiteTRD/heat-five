@@ -15,6 +15,7 @@ import { CityDistrictRenderer } from './rendering/cityRenderer';
 import { VoxelPixelPass } from './rendering/pixelPostProcess';
 import { GameHud } from './ui/hud';
 import { ScreenRotationMode, TouchControlsOverlay } from './ui/touchControls';
+import { createDefaultTuning, NEON_PRESETS, TuningConfig } from './vehicles/carCatalog';
 import { VfxSystem } from './vfx/vfxSystem';
 import { createTestDistrictLayout } from './world/cityLayout';
 import { TIRE_COMPOUNDS, WEATHER_PRESETS } from './world/weatherPresets';
@@ -24,9 +25,9 @@ const isMobileGPU =
   window.matchMedia('(pointer: coarse)').matches || Math.min(window.innerWidth, window.innerHeight) < 600;
 
 let rotationMode: ScreenRotationMode = 'auto';
+let activeTuning: TuningConfig = createDefaultTuning(1); // стартуємо на харизматичній Tokyo Silvia S15!
 
 function getEffectiveViewport(): { w: number; h: number } {
-  // Використовуємо visualViewport на iOS Safari для точного розміру без панелей браузера!
   const vv = window.visualViewport;
   const rawW = vv ? Math.round(vv.width) : window.innerWidth;
   const rawH = vv ? Math.round(vv.height) : window.innerHeight;
@@ -36,8 +37,8 @@ function getEffectiveViewport(): { w: number; h: number } {
   return { w: rawW, h: rawH };
 }
 
-// 1. Ультра-легкий рендерер Three.js (оскільки сцена воксельна з NearestFilter, на мобільному DPR 1.25 дає ідеальну чіткість і +150% FPS!)
-const targetDpr = isMobileGPU ? Math.min(window.devicePixelRatio, 1.25) : Math.min(window.devicePixelRatio, 1.75);
+// 1. Рендерер Three.js
+const targetDpr = isMobileGPU ? Math.min(window.devicePixelRatio, 1.35) : Math.min(window.devicePixelRatio, 1.85);
 const renderer = new THREE.WebGLRenderer({
   antialias: false,
   powerPreference: 'high-performance',
@@ -47,15 +48,15 @@ renderer.setPixelRatio(targetDpr);
 const initVp = getEffectiveViewport();
 renderer.setSize(initVp.w, initVp.h);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.12;
-renderer.shadowMap.enabled = !isMobileGPU; // на мобільному вже є чіткі контактні тіні авто й Ambient Occlusion, вимкнення ShadowMap економить цілий рендер-прохід!
+renderer.toneMappingExposure = 1.14;
+renderer.shadowMap.enabled = !isMobileGPU;
 renderer.shadowMap.type = THREE.BasicShadowMap;
 appEl.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 scene.environment = buildProceduralNightEnvMap(renderer);
 
-let weatherIdx = 0;
+let weatherIdx = 0; // «Синя Година · Токіо»
 let tireIdx = 0;
 
 const currentWeather = () => WEATHER_PRESETS[weatherIdx];
@@ -83,14 +84,14 @@ if (!isMobileGPU) {
 }
 scene.add(moonLight);
 
-// 2. Світ, фізика та ефекти (~16 Draw Calls на всю сцену!)
+// 2. Світ, 5 скульптурних мікро-воксельних авто, фізика та ефекти
 const cityLayout = createTestDistrictLayout();
-const carPhysics = new VehiclePhysics();
+const carPhysics = new VehiclePhysics(activeTuning);
 const propsPhysics = new PropsPhysicsSystem(cityLayout);
 const cityRenderer = new CityDistrictRenderer(cityLayout, propsPhysics, currentWeather());
 scene.add(cityRenderer.group);
 
-const carRenderer = new HeroCarRenderer();
+const carRenderer = new HeroCarRenderer(activeTuning);
 scene.add(carRenderer.root);
 
 const vfx = new VfxSystem();
@@ -99,22 +100,22 @@ scene.add(vfx.group);
 const cameraRig = new TactileCameraRig(initVp.w / initVp.h);
 const sound = new ProceduralSoundEngine();
 
-// 3. Пост-процесинг із легким чверть-екранним Bloom для плавних 60 FPS на смартфонах
+// 3. Тонкий мікро-воксельний рендер (~1.45px замість грубого 2.5px!) + атмосферний HDR Bloom
 const composer = new EffectComposer(renderer);
-const pixelPass = new VoxelPixelPass(isMobileGPU ? 2.2 : 2.5, scene, cameraRig.camera);
+const pixelPass = new VoxelPixelPass(isMobileGPU ? 1.40 : 1.50, scene, cameraRig.camera);
 pixelPass.setSize(initVp.w * renderer.getPixelRatio(), initVp.h * renderer.getPixelRatio());
 composer.addPass(pixelPass);
 
 const bloomPass = new UnrealBloomPass(
-  new THREE.Vector2(Math.max(120, Math.floor(initVp.w * 0.35)), Math.max(80, Math.floor(initVp.h * 0.35))),
-  0.40,
-  0.40,
-  0.80
+  new THREE.Vector2(Math.max(140, Math.floor(initVp.w * 0.4)), Math.max(90, Math.floor(initVp.h * 0.4))),
+  0.42,
+  0.42,
+  0.78
 );
 composer.addPass(bloomPass);
 composer.addPass(new OutputPass());
 
-// 4. Керування, орієнтація, Fullscreen / PWA підказка для iPhone та HUD
+// 4. Керування, Гараж/Тюнінг та HUD
 const syncHudState = () => {
   hud.syncSettings(weatherIdx, currentWeather(), currentTires(), cameraRig.mode, sound.muted, rotationMode);
 };
@@ -136,7 +137,7 @@ const syncViewportLayout = () => {
   renderer.setSize(w, h);
   composer.setSize(w, h);
   pixelPass.setSize(w * renderer.getPixelRatio(), h * renderer.getPixelRatio());
-  bloomPass.resolution.set(Math.max(120, Math.floor(w * 0.35)), Math.max(80, Math.floor(h * 0.35)));
+  bloomPass.resolution.set(Math.max(140, Math.floor(w * 0.4)), Math.max(90, Math.floor(h * 0.4)));
   syncHudState();
 };
 
@@ -206,21 +207,21 @@ const toggleFullscreen = async () => {
       await docEl.requestFullscreen();
       return;
     } catch {
-      // На iPhone Safari Fullscreen API обмежений Apple -> показуємо підказку PWA!
+      // iOS fallback
     }
   } else if (docEl.webkitRequestFullscreen) {
     try {
       await docEl.webkitRequestFullscreen();
       return;
     } catch {
-      // fallback to iOS tip
+      // iOS fallback
     }
   }
 
   hud.showIosFullscreenTip();
 };
 
-const hud = new GameHud(appEl, {
+const hud = new GameHud(appEl, activeTuning, {
   onSelectWeather: selectWeather,
   onCycleTires: cycleTires,
   onToggleCamera: toggleCamera,
@@ -228,12 +229,28 @@ const hud = new GameHud(appEl, {
   onResetCar: resetCar,
   onCycleRotation: cycleScreenRotation,
   onToggleFullscreen: toggleFullscreen,
+  onTuningChange: (nextTuning) => {
+    activeTuning = nextTuning;
+    carPhysics.applyTuning(activeTuning);
+    carRenderer.rebuildCar(activeTuning);
+  },
+  onGarageOpenChange: (open) => {
+    cameraRig.showcaseMode = open;
+    if (open) {
+      // При відкритті Гаража плавно зупиняємо авто, щоб роздивитися тюнінг зблизька
+      carPhysics.vx = 0;
+      carPhysics.vz = 0;
+      carPhysics.yawRate = 0;
+      touchOverlay.resetToStandby();
+    }
+  },
 });
 
 const input = new InputManager({
   onSelectWeather: selectWeather,
   onCycleTires: cycleTires,
   onToggleCamera: toggleCamera,
+  onToggleGarage: () => hud.toggleGarage(),
   onToggleMute: toggleMute,
   onResetCar: resetCar,
   onFirstInteract: () => sound.ensureStarted(),
@@ -255,7 +272,7 @@ window.addEventListener('resize', handleScreenChange);
 window.addEventListener('orientationchange', handleScreenChange);
 window.visualViewport?.addEventListener('resize', handleScreenChange);
 
-// 5. Fixed-Timestep цикл (120 Hz + кулдаун на Hit-Stop, щоб при затисканні в стіну гра ніколи не «завмирала» серією пауз!)
+// 5. Fixed-Timestep цикл (120 Hz)
 const FIXED_DT = 1 / 120;
 let accumulator = 0;
 let prevTime = performance.now();
@@ -273,7 +290,10 @@ function frame(now: number): void {
     hitStopCooldown = Math.max(0, hitStopCooldown - rawDt);
   }
 
-  const ctrl = input.poll(carPhysics.speedKmh);
+  // Під час відкритого Гаража блокуємо рух, щоб спокійно налаштовувати кузов і обвіс
+  const ctrl = hud.isGarageOpen
+    ? { throttle: 0, brake: 1, steer: 0, handbrake: false, nitro: false }
+    : input.poll(carPhysics.speedKmh);
   touchOverlay.updateHudState(carPhysics, rawDt);
 
   if (hitStopRemaining > 0) {
@@ -288,20 +308,22 @@ function frame(now: number): void {
   let steps = 0;
 
   while (accumulator >= FIXED_DT && steps < 4) {
-    carPhysics.step(FIXED_DT, ctrl, cityLayout, currentWeather(), currentTires());
-    propsPhysics.step(FIXED_DT, carPhysics);
-    frameConeHits += propsPhysics.recentHits;
+    if (!hud.isGarageOpen) {
+      carPhysics.step(FIXED_DT, ctrl, cityLayout, currentWeather(), currentTires());
+      propsPhysics.step(FIXED_DT, carPhysics);
+      frameConeHits += propsPhysics.recentHits;
 
-    if (carPhysics.collisionEvents.length > 0) {
-      vfx.emitCollisionSparks(carPhysics.collisionEvents);
-      for (const ev of carPhysics.collisionEvents) {
-        if (!ev.isScrape && ev.impactSpeed > 8.5 && hitStopCooldown <= 0) {
-          hitStopRemaining = 0.032;
-          hitStopCooldown = 0.55; // не частіше ніж раз на 0.55 с!
-          cameraRig.addShake(Math.min(0.75, ev.impactSpeed * 0.05));
-          navigator.vibrate?.(20);
-        } else if (ev.impactSpeed > 3.0) {
-          cameraRig.addShake(0.15);
+      if (carPhysics.collisionEvents.length > 0) {
+        vfx.emitCollisionSparks(carPhysics.collisionEvents);
+        for (const ev of carPhysics.collisionEvents) {
+          if (!ev.isScrape && ev.impactSpeed > 8.5 && hitStopCooldown <= 0) {
+            hitStopRemaining = 0.032;
+            hitStopCooldown = 0.55;
+            cameraRig.addShake(Math.min(0.75, ev.impactSpeed * 0.05));
+            navigator.vibrate?.(20);
+          } else if (ev.impactSpeed > 3.0) {
+            cameraRig.addShake(0.15);
+          }
         }
       }
     }
@@ -320,8 +342,16 @@ function frame(now: number): void {
     moonLight.target.updateMatrixWorld();
   }
 
+  const activeNeon = NEON_PRESETS[activeTuning.neonIndex];
   cityRenderer.syncProps(propsPhysics);
-  cityRenderer.updateTimeAndCar(elapsedTotal, carPhysics.x, carPhysics.z, carPhysics.yaw);
+  cityRenderer.updateTimeAndCar(
+    elapsedTotal,
+    carPhysics.x,
+    carPhysics.z,
+    carPhysics.yaw,
+    activeNeon.hex,
+    activeNeon.intensity
+  );
   carRenderer.sync(carPhysics, ctrl, currentWeather().headlightIntensity, rawDt);
   vfx.update(rawDt, carPhysics, currentWeather());
   cameraRig.update(rawDt, carPhysics);

@@ -12,6 +12,8 @@ export interface RoadShaderUniforms {
   uWetColor: { value: THREE.Color };
   uCarPos: { value: THREE.Vector2 };
   uCarFwd: { value: THREE.Vector2 };
+  uNeonColor: { value: THREE.Color };
+  uNeonStrength: { value: number };
   uRoadDataTex: { value: THREE.DataTexture };
   uWorldSpan: { value: number };
 }
@@ -101,6 +103,8 @@ export function createWetAsphaltMaterial(
     uWetColor: { value: new THREE.Color(...initialWeather.asphaltWetColor) },
     uCarPos: { value: new THREE.Vector2(0.6, -2.5) },
     uCarFwd: { value: new THREE.Vector2(0, -1) },
+    uNeonColor: { value: new THREE.Color(0x06b6d4) },
+    uNeonStrength: { value: 1.0 },
     uRoadDataTex: { value: roadDataTex },
     uWorldSpan: { value: worldSpan },
   };
@@ -141,6 +145,8 @@ export function createWetAsphaltMaterial(
         uniform vec3 uWetColor;
         uniform vec2 uCarPos;
         uniform vec2 uCarFwd;
+        uniform vec3 uNeonColor;
+        uniform float uNeonStrength;
         uniform sampler2D uRoadDataTex;
         uniform float uWorldSpan;
         float hfCachedPuddle = 0.0;
@@ -169,8 +175,14 @@ export function createWetAsphaltMaterial(
 
         vec3 puddleCol = uWetColor;
 
-        // Відблиск передніх фар та стопів гравця (супер-швидка векторна математика)
+        // Відблиск неону днища (Underglow), передніх фар та стопів гравця прямо у калюжах!
         vec2 toFrag = qwp - uCarPos;
+        float distCar = length(toFrag);
+        if (uNeonStrength > 0.05 && distCar < 4.6) {
+          float neonFalloff = pow(1.0 - distCar / 4.6, 1.8) * uNeonStrength;
+          puddleCol += uNeonColor * neonFalloff * 0.95;
+          baseAsphalt += uNeonColor * neonFalloff * 0.28;
+        }
         float fwdDist = dot(toFrag, uCarFwd);
         if (fwdDist > -9.5 && fwdDist < 20.0) {
           float sideDist = length(toFrag - uCarFwd * fwdDist);

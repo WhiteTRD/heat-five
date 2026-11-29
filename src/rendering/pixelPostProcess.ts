@@ -43,8 +43,8 @@ export class VoxelPixelPass extends Pass {
         tDepth: { value: null },
         uTexelSize: { value: new THREE.Vector2(1 / this.renderWidth, 1 / this.renderHeight) },
         uResolution: { value: new THREE.Vector2(this.renderWidth, this.renderHeight) },
-        uOutlineStrength: { value: 0.72 },
-        uBevelStrength: { value: 0.10 },
+        uOutlineStrength: { value: 0.44 },
+        uBevelStrength: { value: 0.08 },
       },
       vertexShader: /* glsl */ `
         varying vec2 vUv;

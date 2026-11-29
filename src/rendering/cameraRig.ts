@@ -6,6 +6,8 @@ export type CameraMode = 'fixed' | 'chase';
 export class TactileCameraRig {
   public camera: THREE.OrthographicCamera;
   public mode: CameraMode = 'fixed';
+  public showcaseMode = false;
+  private showcaseAngle = 0.45;
 
   private aspect: number;
   private baseViewHeight = 35;
@@ -70,10 +72,38 @@ export class TactileCameraRig {
     const shakeZ = Math.cos(this.shakeTime * 2.3) * shakePow * 0.7;
 
     const speedRatio = Math.min(1.2, car.speedKmh / 110);
-    const targetZoom = (car.isBoosting ? 0.86 : 1.0) - speedRatio * 0.14;
+    const targetZoom = this.showcaseMode
+      ? 2.15
+      : (car.isBoosting ? 0.86 : 1.0) - speedRatio * 0.14;
     if (Math.abs(this.currentZoom - targetZoom) > 0.002) {
-      this.currentZoom += (targetZoom - this.currentZoom) * Math.min(1, dt * 4.2);
+      this.currentZoom += (targetZoom - this.currentZoom) * Math.min(1, dt * 5.2);
       this.applyFrustum();
+    }
+
+    if (this.showcaseMode) {
+      // Плавний низький шоурум-обліт навколо машини в режимі Гаража, щоб роздивитися обвіс, спойлер і неон!
+      this.showcaseAngle += dt * 0.42;
+      const orbitDist = 42;
+      const pitchShow = (46 * Math.PI) / 180; // нижчий кут (46°), щоб було видно профіль капота, диски та інтеркулер!
+      const sy = Math.cos(pitchShow) * orbitDist;
+      const sh = Math.sin(pitchShow) * orbitDist;
+
+      // Центруємо авто точно у вільній правій частині екрана поруч із панеллю Гаража!
+      const offsetSide = this.aspect > 1.1 ? -1.05 : 0;
+      const rightVecX = Math.cos(this.showcaseAngle);
+      const rightVecZ = -Math.sin(this.showcaseAngle);
+      const fx = car.x + rightVecX * offsetSide;
+      const fz = car.z + rightVecZ * offsetSide + (this.aspect < 0.85 ? 2.6 : 0);
+
+      this.camera.position.set(
+        fx + Math.sin(this.showcaseAngle) * sh,
+        sy,
+        fz + Math.cos(this.showcaseAngle) * sh
+      );
+      this.camera.up.set(0, 1, 0);
+      this.lookTarget.set(fx, 0.55, fz);
+      this.camera.lookAt(this.lookTarget);
+      return;
     }
 
     const camDist = 64;

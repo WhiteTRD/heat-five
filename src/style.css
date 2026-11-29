@@ -132,6 +132,223 @@ canvas {
   white-space: nowrap;
 }
 
+.hf-garage-trigger {
+  font-family: 'Chakra Petch', sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  color: #fef3c7;
+  background: linear-gradient(135deg, rgba(217, 119, 6, 0.48), rgba(234, 88, 12, 0.48));
+  border: 1px solid rgba(251, 191, 36, 0.7);
+  border-radius: 7px;
+  padding: 3px 10px;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 0 12px rgba(245, 158, 11, 0.28);
+}
+
+.hf-garage-trigger.active {
+  background: #f59e0b;
+  color: #0f172a;
+}
+
+/* ================= ПАНЕЛЬ ШОУРУМУ ГАРАЖ / ТЮНІНГ ================= */
+.hf-garage-sheet {
+  position: absolute;
+  left: max(14px, env(safe-area-inset-left) + 8px);
+  top: 56px;
+  bottom: max(14px, env(safe-area-inset-bottom) + 8px);
+  width: min(390px, calc(100% - 24px));
+  max-height: calc(100% - 70px);
+  overflow-y: auto;
+  pointer-events: auto;
+  touch-action: pan-y;
+  background: rgba(10, 15, 28, 0.88);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(251, 191, 36, 0.38);
+  border-radius: 14px;
+  padding: 13px 14px;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.65);
+  display: none;
+  flex-direction: column;
+  gap: 10px;
+  z-index: 12;
+}
+
+.hf-hud.garage-open .hf-drawer-body {
+  display: none !important;
+}
+
+.hf-garage-sheet.open {
+  display: flex;
+}
+
+.hf-garage-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.hf-garage-kicker {
+  font-family: 'Chakra Petch', sans-serif;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: #38bdf8;
+}
+
+.hf-garage-car-title {
+  font-family: 'Chakra Petch', sans-serif;
+  font-size: 20px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.hf-garage-car-sub {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.hf-garage-drive-btn {
+  font-family: 'Chakra Petch', sans-serif;
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 7px 14px;
+  border-radius: 8px;
+  background: #fbbf24;
+  color: #0f172a;
+  border: none;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 0 16px rgba(251, 191, 36, 0.45);
+}
+
+.hf-garage-cars-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.hf-car-pill,
+.hf-opt-pill {
+  font-family: 'Chakra Petch', sans-serif;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #cbd5e1;
+  background: rgba(30, 41, 59, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 7px;
+  padding: 5px 9px;
+  cursor: pointer;
+}
+
+.hf-car-pill.active {
+  background: rgba(251, 191, 36, 0.22);
+  border-color: #fbbf24;
+  color: #fef3c7;
+}
+
+.hf-opt-pill.active {
+  background: rgba(56, 189, 248, 0.24);
+  border-color: #38bdf8;
+  color: #e0f2fe;
+}
+
+.hf-garage-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 12px;
+  background: rgba(15, 23, 42, 0.65);
+  padding: 8px 10px;
+  border-radius: 9px;
+}
+
+.hf-stat-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #cbd5e1;
+}
+
+.hf-stat-track {
+  height: 5px;
+  background: rgba(30, 41, 59, 0.95);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.hf-stat-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.18s ease;
+}
+
+.hf-garage-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.hf-g-sec-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  color: #94a3b8;
+}
+
+.hf-g-highlight {
+  color: #fde68a;
+}
+
+.hf-g-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.hf-g-split-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.hf-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.hf-swatch-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.22);
+  cursor: pointer;
+  color: #94a3b8;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.hf-swatch-dot.active {
+  border-color: #ffffff;
+  transform: scale(1.16);
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.5);
+}
+
+.hf-g-bottom-opts {
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .hf-drawer-toggle,
 .hf-rotate-btn,
 .hf-fs-btn {
