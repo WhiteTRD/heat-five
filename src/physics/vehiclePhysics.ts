@@ -243,7 +243,9 @@ export class VehiclePhysics {
 
     if (ctrl.throttle > 0) {
       if (vForward >= -0.4) {
-        const speedRatio = Math.min(1, vForward / maxSpeedMs);
+        // ВАЖЛИВО: при пружному відскоку від стіни vForward може бути в діапазоні [-0.4 .. 0),
+        // тому обов'язково обмежуємо знизу нулем, інакше Math.pow(від'ємне, 1.65) дає NaN і вішає Web Audio / сцену!
+        const speedRatio = Math.max(0, Math.min(1, vForward / maxSpeedMs));
         const torqueFactor = Math.max(0.05, 1.0 - Math.pow(speedRatio, 1.65) * 0.88);
         const boostBonus = this.isBoosting ? 6.4 : 0;
         longAccel += (9.4 * torqueFactor * Math.min(1.12, tractionGrip) + boostBonus) * ctrl.throttle;
@@ -393,6 +395,18 @@ export class VehiclePhysics {
     const springForce = -this.bodyHeave * 95.0 - this.heaveVel * 12.5;
     this.heaveVel += springForce * dt;
     this.bodyHeave += this.heaveVel * dt;
+
+    // Залізний запобіжник проти будь-яких нескінченностей або NaN при подвійних затисканнях у кутах
+    if (
+      !Number.isFinite(this.x) ||
+      !Number.isFinite(this.z) ||
+      !Number.isFinite(this.vx) ||
+      !Number.isFinite(this.vz) ||
+      !Number.isFinite(this.yaw) ||
+      !Number.isFinite(this.rpm)
+    ) {
+      this.reset(0.6, -2.5, 0);
+    }
   }
 
   private resolveWorldCollisions(layout: CityDistrictLayout): void {

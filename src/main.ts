@@ -255,18 +255,23 @@ window.addEventListener('resize', handleScreenChange);
 window.addEventListener('orientationchange', handleScreenChange);
 window.visualViewport?.addEventListener('resize', handleScreenChange);
 
-// 5. Fixed-Timestep цикл (120 Hz, але максимум 4 підкроки за кадр проти спіралі навантаження на слабких телефонах)
+// 5. Fixed-Timestep цикл (120 Hz + кулдаун на Hit-Stop, щоб при затисканні в стіну гра ніколи не «завмирала» серією пауз!)
 const FIXED_DT = 1 / 120;
 let accumulator = 0;
 let prevTime = performance.now();
 let elapsedTotal = 0;
 let hitStopRemaining = 0;
+let hitStopCooldown = 0;
 
 function frame(now: number): void {
   requestAnimationFrame(frame);
 
-  const rawDt = Math.min(0.034, (now - prevTime) / 1000);
+  const rawDt = Math.min(0.034, Math.max(0, (now - prevTime) / 1000));
   prevTime = now;
+
+  if (hitStopCooldown > 0) {
+    hitStopCooldown = Math.max(0, hitStopCooldown - rawDt);
+  }
 
   const ctrl = input.poll(carPhysics.speedKmh);
   touchOverlay.updateHudState(carPhysics, rawDt);
@@ -290,13 +295,13 @@ function frame(now: number): void {
     if (carPhysics.collisionEvents.length > 0) {
       vfx.emitCollisionSparks(carPhysics.collisionEvents);
       for (const ev of carPhysics.collisionEvents) {
-        if (!ev.isScrape && ev.impactSpeed > 7.5) {
-          hitStopRemaining = 0.036;
-          cameraRig.addShake(Math.min(0.8, ev.impactSpeed * 0.055));
-          navigator.vibrate?.(22);
+        if (!ev.isScrape && ev.impactSpeed > 8.5 && hitStopCooldown <= 0) {
+          hitStopRemaining = 0.032;
+          hitStopCooldown = 0.55; // не частіше ніж раз на 0.55 с!
+          cameraRig.addShake(Math.min(0.75, ev.impactSpeed * 0.05));
+          navigator.vibrate?.(20);
         } else if (ev.impactSpeed > 3.0) {
-          cameraRig.addShake(0.16);
-          navigator.vibrate?.(10);
+          cameraRig.addShake(0.15);
         }
       }
     }
@@ -304,6 +309,9 @@ function frame(now: number): void {
     accumulator -= FIXED_DT;
     elapsedTotal += FIXED_DT;
     steps++;
+  }
+  if (steps === 4) {
+    accumulator = 0;
   }
 
   if (!isMobileGPU) {
