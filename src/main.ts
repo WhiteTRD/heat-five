@@ -29,7 +29,7 @@ const isMobileGPU =
 
 let rotationMode: ScreenRotationMode = 'auto';
 let activeTuning: TuningConfig = createDefaultTuning(1);
-let activeArtStyle: ArtStyleId = 'ashen_diorama';
+let activeArtStyle: ArtStyleId = 'tokyo_2003';
 
 const urlStyle = new URLSearchParams(window.location.search).get('style') as ArtStyleId | null;
 if (urlStyle && ART_STYLE_LIST.includes(urlStyle)) {
@@ -427,6 +427,7 @@ function frame(now: number): void {
 
   if (hud.isStyleLabOpen) {
     elapsedTotal += rawDt;
+    styleLabStage.animate(elapsedTotal);
     cameraRig.update(rawDt, carPhysics);
     const vp = getEffectiveViewport();
     hud.updateLineupLabels(cameraRig.camera, styleLabStage.slots, vp.w, vp.h);

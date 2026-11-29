@@ -13,7 +13,7 @@ export class HeroCarRenderer {
   private wheelContainer = new THREE.Group();
 
   private activeBuilt: BuiltStyledCar | null = null;
-  private styleId: ArtStyleId = 'ashen_diorama';
+  private styleId: ArtStyleId = 'tokyo_2003';
 
   private shadowMesh: THREE.Mesh;
   private underglowMesh: THREE.Mesh;
@@ -35,7 +35,7 @@ export class HeroCarRenderer {
   private tailAnchorL = new THREE.Object3D();
   private tailAnchorR = new THREE.Object3D();
 
-  constructor(initialTuning: TuningConfig, initialStyle: ArtStyleId = 'ashen_diorama') {
+  constructor(initialTuning: TuningConfig, initialStyle: ArtStyleId = 'tokyo_2003') {
     this.styleId = initialStyle;
     this.root.add(this.bodyPivot);
     this.bodyPivot.add(this.dynamicModelGroup);

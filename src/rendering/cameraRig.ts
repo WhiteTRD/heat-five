@@ -4,8 +4,14 @@ import { VehiclePhysics } from '../physics/vehiclePhysics';
 export type CameraMode = 'fixed' | 'chase';
 export type StyleLabViewPreset = 'three_quarter' | 'game_angle';
 
+/**
+ * Кінематографічна перспективна камера (замість пласкої «іграшкової» ортографії!):
+ * - У Вітрині Стилів (FOV 27°, операторський кран на висоті ~7.5 м): дає справжню перспективу вулиці,
+ *   висоту естакади й вагу 4.5-метрових машин як у кадрах Tokyo Drift / NFS Underground.
+ * - У Заїзді (FOV 30°): зберігає зручний огляд перехресть зверху, але додає живий 3D-об'єм будинкам і мостам!
+ */
 export class TactileCameraRig {
-  public camera: THREE.OrthographicCamera;
+  public camera: THREE.PerspectiveCamera;
   public mode: CameraMode = 'fixed';
   public showcaseMode = false;
   public styleLabMode = false;
@@ -16,8 +22,6 @@ export class TactileCameraRig {
   private styleLabUserZoom = 1.0;
 
   private aspect: number;
-  private baseViewHeight = 35;
-  private readonly minViewWidth = 26.5;
   private currentZoom = 1.0;
 
   private lookTarget = new THREE.Vector3();
@@ -29,9 +33,8 @@ export class TactileCameraRig {
 
   constructor(aspect: number) {
     this.aspect = aspect;
-    this.camera = new THREE.OrthographicCamera(-20, 20, 20, -20, 5, 150);
-    this.applyFrustum();
-    this.camera.position.set(0, 56, 22);
+    this.camera = new THREE.PerspectiveCamera(28, aspect, 1.2, 240);
+    this.camera.position.set(0, 48, 22);
   }
 
   toggleMode(): CameraMode {
@@ -42,16 +45,14 @@ export class TactileCameraRig {
   public resetStyleLabOrbit(): void {
     this.styleLabOrbitOffset = 0;
     this.styleLabUserZoom = 1.0;
-    this.applyFrustum();
   }
 
   public addStyleLabOrbit(deltaYaw: number): void {
-    this.styleLabOrbitOffset = Math.max(-0.68, Math.min(0.68, this.styleLabOrbitOffset + deltaYaw));
+    this.styleLabOrbitOffset = Math.max(-0.62, Math.min(0.62, this.styleLabOrbitOffset + deltaYaw));
   }
 
   public addStyleLabZoom(delta: number): void {
-    this.styleLabUserZoom = Math.max(0.78, Math.min(2.2, this.styleLabUserZoom + delta));
-    this.applyFrustum();
+    this.styleLabUserZoom = Math.max(0.75, Math.min(2.1, this.styleLabUserZoom + delta));
   }
 
   addShake(amount: number): void {
@@ -59,62 +60,39 @@ export class TactileCameraRig {
   }
 
   resize(aspect: number): void {
-    this.aspect = aspect;
-    this.applyFrustum();
-  }
-
-  private applyFrustum(): void {
-    if (this.styleLabMode) {
-      // Кадруємо всі 5 авто в шерензі (ширина ~17.6 м) + магазини та гольф-клуб позаду!
-      const minLineupWidth = 21.2;
-      const minLineupHeight = this.styleLabView === 'game_angle' ? 13.8 : 11.6;
-      const reqH = Math.max(minLineupHeight, minLineupWidth / Math.max(0.42, this.aspect));
-      const halfH = (reqH / this.styleLabUserZoom) * 0.5;
-      const halfW = halfH * this.aspect;
-
-      this.camera.left = -halfW;
-      this.camera.right = halfW;
-      this.camera.top = halfH;
-      this.camera.bottom = -halfH;
-      this.camera.updateProjectionMatrix();
-      return;
-    }
-
-    const requiredHeightForPortrait = this.minViewWidth / Math.max(0.35, this.aspect);
-    let wideBonusHeight = 0;
-    if (this.aspect > 1.75) {
-      wideBonusHeight = Math.min(11.0, (this.aspect - 1.75) * 8.5);
-    }
-
-    const effectiveBaseHeight = Math.max(this.baseViewHeight + wideBonusHeight, requiredHeightForPortrait);
-    const halfH = (effectiveBaseHeight / this.currentZoom) * 0.5;
-    const halfW = halfH * this.aspect;
-
-    this.camera.left = -halfW;
-    this.camera.right = halfW;
-    this.camera.top = halfH;
-    this.camera.bottom = -halfH;
+    this.aspect = Math.max(0.35, aspect);
+    this.camera.aspect = this.aspect;
     this.camera.updateProjectionMatrix();
   }
 
   update(dt: number, car: VehiclePhysics): void {
     if (this.styleLabMode) {
-      this.applyFrustum();
-      const dist = 62;
-      // three_quarter = 56° від вертикалі (34° над землею, видно фасади магазинів, капоти й арки всіх 5 машин)
-      // game_angle = 24° від вертикалі (реальний ігровий 2.5D кут огляду зверху)
-      const pitchFromVert =
+      const fovDeg = this.styleLabView === 'three_quarter' ? 27 : 30;
+      if (this.camera.fov !== fovDeg) {
+        this.camera.fov = fovDeg;
+        this.camera.updateProjectionMatrix();
+      }
+
+      const halfTanV = Math.tan(THREE.MathUtils.degToRad(fovDeg * 0.5));
+      const halfTanH = halfTanV * this.aspect;
+      // Гарантуємо, що вся шеренга з 5 довгих машин (ширина ~20.8 м) вміщується на будь-якому екрані!
+      const neededHalfW = 12.1;
+      const baseDist = Math.max(26.8, neededHalfW / Math.max(0.18, halfTanH));
+      const dist = baseDist / this.styleLabUserZoom;
+
+      const elevRad =
         this.styleLabView === 'three_quarter'
-          ? (56 * Math.PI) / 180
-          : (25 * Math.PI) / 180;
-      const yaw = (this.styleLabView === 'three_quarter' ? 0.06 : 0.0) + this.styleLabOrbitOffset;
+          ? THREE.MathUtils.degToRad(16.8)
+          : THREE.MathUtils.degToRad(60.0);
 
-      const cy = Math.cos(pitchFromVert) * dist;
-      const ch = Math.sin(pitchFromVert) * dist;
+      const yaw = (this.styleLabView === 'three_quarter' ? 0.02 : 0.0) + this.styleLabOrbitOffset;
 
-      const focusX = 0.1;
-      const focusY = this.styleLabView === 'three_quarter' ? 1.15 : 0.45;
-      const focusZ = this.styleLabView === 'three_quarter' ? -0.95 : -1.35;
+      const cy = Math.sin(elevRad) * dist;
+      const ch = Math.cos(elevRad) * dist;
+
+      const focusX = -0.25;
+      const focusY = this.styleLabView === 'three_quarter' ? 1.45 : 0.45;
+      const focusZ = this.styleLabView === 'three_quarter' ? -1.25 : -0.85;
 
       this.camera.position.set(
         focusX + Math.sin(yaw) * ch,
@@ -127,6 +105,11 @@ export class TactileCameraRig {
       return;
     }
 
+    if (this.camera.fov !== 30) {
+      this.camera.fov = 30;
+      this.camera.updateProjectionMatrix();
+    }
+
     this.shakeTime += dt * 40;
     this.shakeTrauma = Math.max(0, this.shakeTrauma - dt * 2.8);
     const shakePow = this.shakeTrauma * this.shakeTrauma;
@@ -135,25 +118,23 @@ export class TactileCameraRig {
 
     const speedRatio = Math.min(1.2, car.speedKmh / 110);
     const targetZoom = this.showcaseMode
-      ? 2.15
+      ? 2.35
       : (car.isBoosting ? 0.86 : 1.0) - speedRatio * 0.14;
-    if (Math.abs(this.currentZoom - targetZoom) > 0.002) {
-      this.currentZoom += (targetZoom - this.currentZoom) * Math.min(1, dt * 5.2);
-      this.applyFrustum();
-    }
+    this.currentZoom += (targetZoom - this.currentZoom) * Math.min(1, dt * 5.2);
 
     if (this.showcaseMode) {
       this.showcaseAngle += dt * 0.42;
-      const orbitDist = 42;
-      const pitchShow = (46 * Math.PI) / 180;
-      const sy = Math.cos(pitchShow) * orbitDist;
-      const sh = Math.sin(pitchShow) * orbitDist;
+      const portraitMult = this.aspect < 0.85 ? 1.45 : 1.0;
+      const orbitDist = (16.5 * portraitMult);
+      const elev = THREE.MathUtils.degToRad(24);
+      const sy = Math.sin(elev) * orbitDist;
+      const sh = Math.cos(elev) * orbitDist;
 
-      const offsetSide = this.aspect > 1.1 ? -1.05 : 0;
+      const offsetSide = this.aspect > 1.1 ? -1.35 : 0;
       const rightVecX = Math.cos(this.showcaseAngle);
       const rightVecZ = -Math.sin(this.showcaseAngle);
       const fx = car.x + rightVecX * offsetSide;
-      const fz = car.z + rightVecZ * offsetSide + (this.aspect < 0.85 ? 2.6 : 0);
+      const fz = car.z + rightVecZ * offsetSide + (this.aspect < 0.85 ? 2.2 : 0);
 
       this.camera.position.set(
         fx + Math.sin(this.showcaseAngle) * sh,
@@ -166,11 +147,14 @@ export class TactileCameraRig {
       return;
     }
 
-    const camDist = 64;
-    const pitchRad = (22 * Math.PI) / 180;
-    const camY = Math.cos(pitchRad) * camDist;
-    const camHoriz = Math.sin(pitchRad) * camDist;
+    // Базова висота для комфортного 2.5D огляду вулиць з урахуванням вузьких мобільних екранів
+    const portraitDistMult = this.aspect < 0.85 ? 0.85 / Math.max(0.4, this.aspect) : 1.0;
+    const wideLandscapeBonus = this.aspect > 1.75 ? 1.0 + Math.min(0.26, (this.aspect - 1.75) * 0.22) : 1.0;
+    const camDist = (62 * portraitDistMult * wideLandscapeBonus) / this.currentZoom;
 
+    const pitchFromVert = THREE.MathUtils.degToRad(24);
+    const camY = Math.cos(pitchFromVert) * camDist;
+    const camHoriz = Math.sin(pitchFromVert) * camDist;
     const portraitShift = this.aspect < 0.85 ? 2.4 : 0;
 
     if (this.mode === 'fixed') {
