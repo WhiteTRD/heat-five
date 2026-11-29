@@ -6,6 +6,9 @@ import { ArtStyleId } from './artStyles';
 import { createRadialGlowTexture } from './cityRenderer';
 import { buildStyledCar, BuiltStyledCar } from './styledCarBuilder';
 
+const SNOW_COAT_COLOR = new THREE.Color(0xdce8f8);
+const MUD_COAT_COLOR = new THREE.Color(0x2e2115);
+
 export class HeroCarRenderer {
   public root = new THREE.Group();
   private elevationGroup = new THREE.Group();
@@ -14,6 +17,8 @@ export class HeroCarRenderer {
   private wheelContainer = new THREE.Group();
 
   private activeBuilt: BuiltStyledCar | null = null;
+  private wheelSpinGroups: (THREE.Object3D | null)[] = [null, null, null, null];
+  private baseWheelY = 0.285;
   private styleId: ArtStyleId = 'painterly_gouache';
 
   private shadowMesh: THREE.Mesh;
@@ -26,14 +31,23 @@ export class HeroCarRenderer {
   private shiftRingMesh: THREE.Mesh;
   private shiftRingAge = 99;
   private shiftPopFlash: THREE.PointLight;
+
+  // Дві реальні низькі фари (Ліва + Права) для косого рельєфного освітлення снігових і болотних колій (1:1 фото референсу!)
   public headSpotLight: THREE.SpotLight;
-  private headSpotTarget = new THREE.Object3D();
+  public headSpotLightR: THREE.SpotLight;
+  private headSpotTargetL = new THREE.Object3D();
+  private headSpotTargetR = new THREE.Object3D();
+
+  // Реальне рубіново-червоне світло стопів позаду авто, що заливає розритий сніг і воду в коліях (1:1 фото референсу!)
+  public tailPointLight: THREE.PointLight;
+  private roofSubtleLight: THREE.PointLight;
 
   public tailWorldL = new THREE.Vector3();
   public tailWorldR = new THREE.Vector3();
   private tailAnchorL = new THREE.Object3D();
   private tailAnchorR = new THREE.Object3D();
   private baseShadowScale = new THREE.Vector2(1, 1);
+  private tmpCoatColor = new THREE.Color();
 
   constructor(initialTuning: TuningConfig, initialStyle: ArtStyleId = 'painterly_gouache') {
     this.styleId = initialStyle;
@@ -52,8 +66,8 @@ export class HeroCarRenderer {
       })
     );
     this.shadowMesh.rotation.x = -Math.PI / 2;
-    this.shadowMesh.position.y = 0.032;
-    this.root.add(this.shadowMesh);
+    this.shadowMesh.position.y = 0.025;
+    this.elevationGroup.add(this.shadowMesh);
 
     this.underglowMat = new THREE.MeshBasicMaterial({
       map: createUnderglowTexture(),
@@ -63,32 +77,39 @@ export class HeroCarRenderer {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    this.underglowMesh = new THREE.Mesh(new THREE.PlaneGeometry(3.1, 4.9), this.underglowMat);
+    this.underglowMesh = new THREE.Mesh(new THREE.PlaneGeometry(3.0, 4.8), this.underglowMat);
     this.underglowMesh.rotation.x = -Math.PI / 2;
-    this.underglowMesh.position.y = 0.036;
-    this.root.add(this.underglowMesh);
+    this.underglowMesh.position.y = 0.032;
+    this.elevationGroup.add(this.underglowMesh);
 
     this.brakeGlowMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(5.2, 5.2),
+      new THREE.PlaneGeometry(5.8, 6.2),
       new THREE.MeshBasicMaterial({
-        map: createRadialGlowTexture('#ff1e42'),
+        map: createRadialGlowTexture('#ff1818'),
         transparent: true,
-        opacity: 0.16,
+        opacity: 0.28,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       })
     );
     this.brakeGlowMesh.rotation.x = -Math.PI / 2;
-    this.brakeGlowMesh.position.set(0, 0.038, 3.0);
-    this.root.add(this.brakeGlowMesh);
+    this.brakeGlowMesh.position.set(0, 0.035, 3.2);
+    this.elevationGroup.add(this.brakeGlowMesh);
 
-    // Теплий бурштиновий прожектор фар винесений ПЕРЕД бампер (м'яко підсвічує гуашевий асфальт без різкої білої плями!)
-    this.headSpotLight = new THREE.SpotLight(0xffcf78, 16, 28, Math.PI * 0.25, 0.78, 1.45);
-    this.headSpotLight.position.set(0, 0.48, -2.45);
-    this.headSpotTarget.position.set(0, 0.0, -16.5);
-    this.elevationGroup.add(this.headSpotLight);
-    this.elevationGroup.add(this.headSpotTarget);
-    this.headSpotLight.target = this.headSpotTarget;
+    // Подвійні галогеново-теплі фари з м'яким широким перекриттям спереду бампера (єдиний живий світловий клин на снігу, 1:1 фото!)
+    this.headSpotLight = new THREE.SpotLight(0xffe3b0, 65, 64, 0.58, 0.82, 1.25);
+    this.headSpotLightR = new THREE.SpotLight(0xffe3b0, 65, 64, 0.58, 0.82, 1.25);
+    this.elevationGroup.add(this.headSpotLight, this.headSpotLightR, this.headSpotTargetL, this.headSpotTargetR);
+    this.headSpotLight.target = this.headSpotTargetL;
+    this.headSpotLightR.target = this.headSpotTargetR;
+
+    // Реальне червоне фізичне світло стопів позаду корми (освітлює снігові валики й грудки бруду позаду авто!)
+    this.tailPointLight = new THREE.PointLight(0xff1a1a, 11.5, 12.5, 1.45);
+    this.elevationGroup.add(this.tailPointLight);
+
+    // Делікатний відблиск на склі та капоті авто для читабельності силуету зверху в темному лісі (як на референсі!)
+    this.roofSubtleLight = new THREE.PointLight(0xfff0d4, 2.2, 4.8, 1.6);
+    this.elevationGroup.add(this.roofSubtleLight);
 
     const flameGeo = new THREE.ConeGeometry(0.11, 1.25, 8);
     flameGeo.rotateX(Math.PI * 0.5);
@@ -165,7 +186,11 @@ export class HeroCarRenderer {
     for (const bm of built.bodyMeshes) {
       this.dynamicModelGroup.add(bm);
     }
-    this.wheelContainer.add(built.wheelFL, built.wheelFR, built.wheelRL, built.wheelRR);
+    const wheels = [built.wheelFL, built.wheelFR, built.wheelRL, built.wheelRR];
+    for (let i = 0; i < 4; i++) {
+      this.wheelContainer.add(wheels[i]);
+      this.wheelSpinGroups[i] = wheels[i].getObjectByName('wheelSpin') ?? null;
+    }
 
     const spec = CAR_CATALOG[tuning.carIndex] ?? CAR_CATALOG[1];
     const neon = NEON_PRESETS[tuning.neonIndex] ?? NEON_PRESETS[0];
@@ -174,23 +199,31 @@ export class HeroCarRenderer {
     const H = spec.chassisHeight;
     const wideBonus = tuning.aeroStage === 3 ? 0.14 : tuning.aeroStage === 2 ? 0.06 : 0;
     const y0 = built.rideBaseY;
+    this.baseWheelY = 0.285 * spec.wheelScale;
 
     this.baseShadowScale.set((W + wideBonus) / 2.1, L / 4.4);
     this.shadowMesh.scale.set(this.baseShadowScale.x, this.baseShadowScale.y, 1);
     this.underglowMesh.scale.set((W + wideBonus) / 1.95, L / 4.25, 1);
 
-    if (neon.intensity > 0.01) {
+    // Неонова підсвітка вмикається тільки якщо гравець сам обрав не-нульовий неон у гаражі (за замовчуванням у лісі чисто!)
+    if (neon.intensity > 0.01 && tuning.neonIndex > 0) {
       this.underglowMat.color.setHex(neon.hex);
-      this.underglowMat.opacity = 0.56 * neon.intensity;
+      this.underglowMat.opacity = 0.42 * neon.intensity;
       this.underglowMesh.visible = true;
     } else {
       this.underglowMat.opacity = 0;
       this.underglowMesh.visible = false;
     }
 
-    // Позиціонуємо джерело світла фар точно перед бампером конкретного кузова!
-    this.headSpotLight.position.set(0, y0 + H * 0.65, -L * 0.5 - 0.16);
-    this.headSpotTarget.position.set(0, 0.0, -L * 0.5 - 18.0);
+    // Дві низькі фари спереду авто: зливаються вже за 0.8 м перед носом у широкий цільний промінь без «роздвоєних іклів»!
+    this.headSpotLight.position.set(-W * 0.24, y0 + H * 0.58, -L * 0.5 - 0.10);
+    this.headSpotTargetL.position.set(-0.35, -0.34, -L * 0.5 - 26.0);
+
+    this.headSpotLightR.position.set(W * 0.24, y0 + H * 0.58, -L * 0.5 - 0.10);
+    this.headSpotTargetR.position.set(0.35, -0.34, -L * 0.5 - 26.0);
+
+    this.tailPointLight.position.set(0, y0 + H * 0.62, L * 0.5 + 0.45);
+    this.roofSubtleLight.position.set(0, y0 + H + 0.65, -0.35);
 
     this.tailAnchorL.position.set(-W * 0.31, y0 + H * 0.66, L * 0.5 + 0.05);
     this.tailAnchorR.position.set(W * 0.31, y0 + H * 0.66, L * 0.5 + 0.05);
@@ -203,30 +236,77 @@ export class HeroCarRenderer {
       L * 0.5 + 0.52
     );
     this.shiftRingMesh.position.set(0, y0 + 0.14, L * 0.5 + 0.42);
-    this.brakeGlowMesh.position.set(0, 0.038, L * 0.5 + 1.45);
+    this.brakeGlowMesh.position.set(0, 0.032, L * 0.5 + 1.65);
   }
 
   sync(car: VehiclePhysics, ctrl: ControlState, headlightMult: number, dt: number): void {
+    // car.y тепер містить реальну 3D-висоту деформованого ґрунту мінус занурення коліс у колію!
     this.root.position.set(car.x, 0, car.z);
     this.root.rotation.y = car.yaw;
 
-    const elevY = Math.max(0, car.y) + Math.max(-0.04, car.bodyHeave);
-    this.elevationGroup.position.y = elevY + 0.015;
+    const elevY = car.y + Math.max(-0.06, car.bodyHeave);
+    this.elevationGroup.position.y = elevY + 0.012;
 
-    const airShrink = 1.0 / (1.0 + Math.max(0, car.y) * 0.18);
+    const airLift = Math.max(0, car.airClearance);
+    const airShrink = 1.0 / (1.0 + airLift * 0.18);
     this.shadowMesh.scale.set(this.baseShadowScale.x * airShrink, this.baseShadowScale.y * airShrink, 1);
-    (this.shadowMesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0.28, 0.88 * airShrink);
-    this.brakeGlowMesh.visible = car.y < 0.6;
-    if (this.underglowMat.opacity > 0.01) {
-      this.underglowMesh.visible = car.y < 0.55;
-    }
+    (this.shadowMesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0.25, 0.86 * airShrink);
+    this.brakeGlowMesh.visible = airLift < 0.6;
 
     this.bodyPivot.rotation.z = car.bodyRoll;
     this.bodyPivot.rotation.x = car.bodyPitch;
 
     if (this.activeBuilt) {
+      const wheelGroups = [
+        this.activeBuilt.wheelFL,
+        this.activeBuilt.wheelFR,
+        this.activeBuilt.wheelRL,
+        this.activeBuilt.wheelRR,
+      ];
       this.activeBuilt.wheelFL.rotation.y = -car.steerAngle;
       this.activeBuilt.wheelFR.rotation.y = -car.steerAngle;
+
+      let totalMud = 0;
+      let totalSnow = 0;
+
+      for (let i = 0; i < 4; i++) {
+        const wt = car.wheels[i];
+        const spinG = this.wheelSpinGroups[i];
+        if (spinG) {
+          spinG.rotation.x -= wt.wheelAngularVel * dt;
+        }
+        // Жива артикуляція кожного колеса в ямах і коліях відносно кузова!
+        wheelGroups[i].position.y = this.baseWheelY + wt.suspOffset;
+
+        // Накопичення шару снігу або грязюки прямо на шинах!
+        const coatMat = this.activeBuilt.wheelCoatMats[i];
+        const mud = wt.mudCoat;
+        const snow = wt.snowCoat;
+        totalMud += mud * 0.25;
+        totalSnow += snow * 0.25;
+
+        const totalCoat = Math.min(0.94, mud + snow);
+        if (totalCoat > 0.02) {
+          const mudRatio = mud / Math.max(0.001, mud + snow);
+          this.tmpCoatColor.copy(SNOW_COAT_COLOR).lerp(MUD_COAT_COLOR, mudRatio);
+          coatMat.color.copy(this.tmpCoatColor);
+          coatMat.roughness = 0.88 - mudRatio * 0.48; // мокра глина блищить у світлі фар!
+          coatMat.opacity = totalCoat;
+        } else {
+          coatMat.opacity = 0;
+        }
+      }
+
+      // Налипання бризок снігу/болота на нижні пороги й арки кузова!
+      const bodySplat = Math.min(0.76, (totalMud * 0.85 + totalSnow * 0.65) * 0.85);
+      if (bodySplat > 0.03) {
+        const mRatio = totalMud / Math.max(0.001, totalMud + totalSnow);
+        this.tmpCoatColor.copy(SNOW_COAT_COLOR).lerp(MUD_COAT_COLOR, mRatio);
+        this.activeBuilt.lowerSplatterMat.color.copy(this.tmpCoatColor);
+        this.activeBuilt.lowerSplatterMat.opacity = bodySplat;
+      } else {
+        this.activeBuilt.lowerSplatterMat.opacity = 0;
+      }
     }
 
     this.root.updateMatrixWorld(true);
@@ -235,11 +315,14 @@ export class HeroCarRenderer {
 
     const isBraking = ctrl.brake > 0.1 || ctrl.handbrake;
     if (this.activeBuilt) {
-      this.activeBuilt.tailLightMat.color.setHex(isBraking ? 0xff3b5c : 0xd91e41);
+      this.activeBuilt.tailLightMat.color.setHex(isBraking ? 0xff4242 : 0xe01624);
     }
-    (this.brakeGlowMesh.material as THREE.MeshBasicMaterial).opacity = isBraking ? 0.46 : 0.16;
+    (this.brakeGlowMesh.material as THREE.MeshBasicMaterial).opacity = isBraking ? 0.44 : 0.20;
+    this.tailPointLight.intensity = isBraking ? 26.0 : 11.5;
 
-    this.headSpotLight.intensity = 46 * headlightMult;
+    const beamPower = 66 * headlightMult;
+    this.headSpotLight.intensity = beamPower;
+    this.headSpotLightR.intensity = beamPower;
 
     const dualExhaust = car.spec.id === 'charger' || car.spec.id === 'r34' || car.tuning.engineLevel >= 4;
     this.nitroFlameL.visible = car.isBoosting && dualExhaust;
@@ -280,9 +363,9 @@ export function createCarContactShadowTexture(): THREE.CanvasTexture {
   shadowCanvas.height = 128;
   const sctx = shadowCanvas.getContext('2d')!;
   const sgrad = sctx.createRadialGradient(32, 64, 8, 32, 64, 30);
-  sgrad.addColorStop(0, 'rgba(12, 18, 34, 0.90)');
-  sgrad.addColorStop(0.72, 'rgba(12, 18, 34, 0.48)');
-  sgrad.addColorStop(1, 'rgba(12, 18, 34, 0)');
+  sgrad.addColorStop(0, 'rgba(4, 8, 16, 0.92)');
+  sgrad.addColorStop(0.72, 'rgba(4, 8, 16, 0.50)');
+  sgrad.addColorStop(1, 'rgba(4, 8, 16, 0)');
   sctx.fillStyle = sgrad;
   sctx.fillRect(0, 0, 64, 128);
   const tex = new THREE.CanvasTexture(shadowCanvas);
@@ -302,14 +385,6 @@ function createUnderglowTexture(): THREE.CanvasTexture {
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 128, 128);
   const tex = new THREE.CanvasTexture(canvas);
-  tex.needsUpdate = true;
-  return tex;
-}
-
-export function createSoftVolumetricHeadlightTexture(): THREE.DataTexture {
-  const size = 64;
-  const data = new Uint8Array(size * size * 4);
-  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
   tex.needsUpdate = true;
   return tex;
 }

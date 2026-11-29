@@ -14,6 +14,8 @@ export interface InputActions {
   onToggleStyleLab?: () => void;
   onSelectWeather?: (index: number) => void;
   onCycleTires?: () => void;
+  onToggleDiffLock?: () => void;
+  onToggleLowGear?: () => void;
   onResetCar?: () => void;
   onToggleMute?: () => void;
   onFirstInteract?: () => void;
@@ -48,6 +50,8 @@ export class InputManager {
         if (e.code === 'Digit3') this.actions.onSelectWeather?.(2);
         if (e.code === 'Digit4') this.actions.onSelectWeather?.(3);
         if (e.code === 'KeyT') this.actions.onCycleTires?.();
+        if (e.code === 'KeyQ') this.actions.onToggleDiffLock?.();
+        if (e.code === 'KeyE') this.actions.onToggleLowGear?.();
         if (e.code === 'KeyR') this.actions.onResetCar?.();
         if (e.code === 'KeyM') this.actions.onToggleMute?.();
       }

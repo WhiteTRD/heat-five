@@ -295,6 +295,8 @@ const toggleFullscreen = async () => {
 const hud = new GameHud(appEl, activeTuning, activeArtStyle, cityLayout, {
   onSelectWeather: selectWeatherSlot,
   onCycleTires: cycleTires,
+  onToggleDiffLock: () => carPhysics.toggleDiffLock(),
+  onToggleLowGear: () => carPhysics.toggleLowGear(),
   onToggleCamera: toggleCamera,
   onToggleMute: toggleMute,
   onResetCar: resetCar,
@@ -332,6 +334,8 @@ const hud = new GameHud(appEl, activeTuning, activeArtStyle, cityLayout, {
 const input = new InputManager({
   onSelectWeather: selectWeatherSlot,
   onCycleTires: cycleTires,
+  onToggleDiffLock: () => carPhysics.toggleDiffLock(),
+  onToggleLowGear: () => carPhysics.toggleLowGear(),
   onToggleCamera: toggleCamera,
   onToggleGarage: () => hud.toggleGarage(),
   onToggleStyleLab: () => hud.toggleStyleLab(),
@@ -435,7 +439,7 @@ function frame(now: number): void {
 
   while (accumulator >= FIXED_DT && steps < 4) {
     if (!hud.isGarageOpen) {
-      carPhysics.step(FIXED_DT, ctrl, cityLayout, currentWeather(), currentTires());
+      carPhysics.step(FIXED_DT, ctrl, cityLayout, currentWeather(), currentTires(), cityRenderer.terrain);
       propsPhysics.step(FIXED_DT, carPhysics);
       frameConeHits += propsPhysics.recentHits;
 
@@ -498,6 +502,8 @@ function frame(now: number): void {
   composer.render();
 }
 
+// Стартуємо з миттєвим розрахунком висоти лісової колії під колесами на 1-му кадрі!
+carPhysics.step(1 / 60, { throttle: 0, brake: 0, steer: 0, handbrake: false, nitro: false }, cityLayout, currentWeather(), currentTires(), cityRenderer.terrain);
 requestAnimationFrame(frame);
 
 // Режим фотозйомки [F9] та dev-автоверифікації (?autosnap=1)

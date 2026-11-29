@@ -457,6 +457,19 @@ kbd {
   transform: skewX(11deg);
 }
 
+.hf-terrain-readout {
+  margin-top: 6px;
+  display: inline-block;
+  padding: 4px 10px;
+  font-family: 'Chakra Petch', sans-serif;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #dbeafe;
+  background: rgba(8, 15, 28, 0.78);
+  border-left: 2px solid #fbbf24;
+}
+
 .hf-garage-cars-row,
 .hf-g-pills {
   display: flex;

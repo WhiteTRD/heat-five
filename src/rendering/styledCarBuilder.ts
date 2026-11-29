@@ -12,7 +12,6 @@ import {
   TuningConfig,
 } from '../vehicles/carCatalog';
 import { ArtStyleId } from './artStyles';
-import { createGouacheMaterial } from './gouacheShader';
 
 export interface BuiltStyledCar {
   bodyMeshes: THREE.Object3D[];
@@ -20,6 +19,13 @@ export interface BuiltStyledCar {
   wheelFR: THREE.Group;
   wheelRL: THREE.Group;
   wheelRR: THREE.Group;
+  wheelCoatMats: [
+    THREE.MeshStandardMaterial,
+    THREE.MeshStandardMaterial,
+    THREE.MeshStandardMaterial,
+    THREE.MeshStandardMaterial,
+  ];
+  lowerSplatterMat: THREE.MeshStandardMaterial;
   tailLightMat: THREE.MeshBasicMaterial;
   rideBaseY: number;
   disposables: { dispose: () => void }[];
@@ -93,57 +99,61 @@ export function buildStyledCar(
     livery === 'tokyo_tear' ||
     (spec.id === 'ae86' && tuning.paintIndex === 3 && livery !== 'clean');
 
-  // 1. МАТЕРІАЛИ АВТОМОБІЛЬНИХ ПАНЕЛЕЙ ІЗ ГУАШЕВИМ HUE-SHIFT ШЕЙДЕРОМ
+  // 1. ФІЗИЧНІ АВТОМОБІЛЬНІ МАТЕРІАЛИ ДЛЯ НІЧНОГО СВІТЛА ЛІСУ, ФАР І ЧЕРВОНИХ СТОПІВ (без мультяшного контуру!)
   const sideTex = createSidePanelGouacheTexture(spec.id, paint.bodyHex, paint.accentHex, livery);
   const topTex = createTopDeckGouacheTexture(spec.id, paint.bodyHex, paint.accentHex, livery, false);
   const hoodTex = createTopDeckGouacheTexture(spec.id, paint.bodyHex, paint.accentHex, livery, hasCarbonHood);
   const glassTex = createGouacheWindowTexture();
   disposables.push(sideTex, topTex, hoodTex, glassTex);
 
-  const sideBodyMat = createGouacheMaterial({
+  const sideBodyMat = new THREE.MeshStandardMaterial({
     map: sideTex,
-    roughness: 0.38,
-    metalness: 0.14,
+    roughness: 0.28,
+    metalness: 0.36,
   });
-  const topBodyMat = createGouacheMaterial({
+  const topBodyMat = new THREE.MeshStandardMaterial({
     map: topTex,
-    roughness: 0.38,
-    metalness: 0.14,
+    roughness: 0.24,
+    metalness: 0.42,
   });
-  const hoodPanelMat = createGouacheMaterial({
+  const hoodPanelMat = new THREE.MeshStandardMaterial({
     map: hoodTex,
-    roughness: hasCarbonHood ? 0.48 : 0.36,
-    metalness: hasCarbonHood ? 0.18 : 0.14,
+    roughness: hasCarbonHood ? 0.46 : 0.25,
+    metalness: hasCarbonHood ? 0.22 : 0.40,
   });
-  const glassMat = createGouacheMaterial({
+  const glassMat = new THREE.MeshStandardMaterial({
     map: glassTex,
-    roughness: 0.18,
-    metalness: 0.12,
+    roughness: 0.12,
+    metalness: 0.35,
   });
-  const darkTrimMat = createGouacheMaterial({
-    color: 0x181e2c,
-    roughness: 0.72,
-    metalness: 0.10,
+  const darkTrimMat = new THREE.MeshStandardMaterial({
+    color: 0x141821,
+    roughness: 0.68,
+    metalness: 0.16,
   });
-  const chromeMetalMat = createGouacheMaterial({
+  const chromeMetalMat = new THREE.MeshStandardMaterial({
     color: 0xdbe4f0,
-    roughness: 0.25,
-    metalness: 0.65,
+    roughness: 0.18,
+    metalness: 0.78,
   });
-  const redAccentMat = createGouacheMaterial({
+  const redAccentMat = new THREE.MeshStandardMaterial({
     color: 0xc92a2a,
-    roughness: 0.42,
-    metalness: 0.25,
+    roughness: 0.35,
+    metalness: 0.32,
   });
-  const outlineMat = new THREE.MeshBasicMaterial({
-    color: 0x131929,
-    side: THREE.BackSide,
+  const lowerSplatterMat = new THREE.MeshStandardMaterial({
+    color: 0x3b2c1e,
+    roughness: 0.88,
+    metalness: 0.02,
+    transparent: true,
+    opacity: 0.0,
+    depthWrite: false,
   });
   const headLightMat = new THREE.MeshBasicMaterial({
-    color: spec.id === 'ae86' || spec.id === 'charger' ? 0xfff0c4 : 0xe4f5ff,
+    color: 0xfff3d1,
   });
   const amberSignalMat = new THREE.MeshBasicMaterial({ color: 0xff9f1c });
-  const tailLightMat = new THREE.MeshBasicMaterial({ color: 0xe62448 });
+  const tailLightMat = new THREE.MeshBasicMaterial({ color: 0xff1e2d });
 
   disposables.push(
     sideBodyMat,
@@ -153,7 +163,7 @@ export function buildStyledCar(
     darkTrimMat,
     chromeMetalMat,
     redAccentMat,
-    outlineMat,
+    lowerSplatterMat,
     headLightMat,
     amberSignalMat,
     tailLightMat
@@ -208,9 +218,13 @@ export function buildStyledCar(
   deckMesh.castShadow = true;
   deckMesh.receiveShadow = true;
 
-  const outlineMesh = new THREE.Mesh(hullOutlineGeo, outlineMat);
+  // Нижній пояс налипання снігу / грязюки вздовж порогів і крил авто!
+  const splatterBox = new THREE.BoxGeometry(W * 0.99, 0.20, L * 0.92);
+  splatterBox.translate(0, rideBaseY + 0.11, 0);
+  disposables.push(splatterBox);
+  const splatterMesh = new THREE.Mesh(splatterBox, lowerSplatterMat);
 
-  bodyMeshes.push(sideMesh, hoodMesh, deckMesh, outlineMesh);
+  bodyMeshes.push(sideMesh, hoodMesh, deckMesh, splatterMesh);
 
   // 4. КАБІНА: СТІЙКИ ДАХУ + МАЛЬОВАНЕ ГУАШЕВЕ СКЛО ІЗ НАХИЛОМ TUMBLEHOME
   const { pillarsGeo, glassPanelGeo, trimWindowGeo } = buildCabinGreenhouse(
@@ -274,22 +288,24 @@ export function buildStyledCar(
   const camber = tuning.suspension === 'stance' ? 0.085 : tuning.suspension === 'street' ? 0.035 : 0.0;
   const trackX = W * 0.465;
 
-  const wheelFL = buildConcaveWheel(wheelR, wheelW, rimStyle.hex, true, camber, disposables);
-  const wheelFR = buildConcaveWheel(wheelR, wheelW, rimStyle.hex, false, camber, disposables);
-  const wheelRL = buildConcaveWheel(wheelR, wheelW, rimStyle.hex, true, camber, disposables);
-  const wheelRR = buildConcaveWheel(wheelR, wheelW, rimStyle.hex, false, camber, disposables);
+  const wFL = buildConcaveWheel(wheelR, wheelW, rimStyle.hex, true, camber, disposables);
+  const wFR = buildConcaveWheel(wheelR, wheelW, rimStyle.hex, false, camber, disposables);
+  const wRL = buildConcaveWheel(wheelR, wheelW, rimStyle.hex, true, camber, disposables);
+  const wRR = buildConcaveWheel(wheelR, wheelW, rimStyle.hex, false, camber, disposables);
 
-  wheelFL.position.set(-trackX, wheelR, frontZ);
-  wheelFR.position.set(trackX, wheelR, frontZ);
-  wheelRL.position.set(-trackX, wheelR, rearZ);
-  wheelRR.position.set(trackX, wheelR, rearZ);
+  wFL.group.position.set(-trackX, wheelR, frontZ);
+  wFR.group.position.set(trackX, wheelR, frontZ);
+  wRL.group.position.set(-trackX, wheelR, rearZ);
+  wRR.group.position.set(trackX, wheelR, rearZ);
 
   return {
     bodyMeshes,
-    wheelFL,
-    wheelFR,
-    wheelRL,
-    wheelRR,
+    wheelFL: wFL.group,
+    wheelFR: wFR.group,
+    wheelRL: wRL.group,
+    wheelRR: wRR.group,
+    wheelCoatMats: [wFL.coatMat, wFR.coatMat, wRL.coatMat, wRR.coatMat],
+    lowerSplatterMat,
     tailLightMat,
     rideBaseY,
     disposables,
@@ -963,35 +979,57 @@ function buildConcaveWheel(
   isLeft: boolean,
   camberRad: number,
   disposables: { dispose: () => void }[]
-): THREE.Group {
+): { group: THREE.Group; coatMat: THREE.MeshStandardMaterial } {
   const steerPivot = new THREE.Group();
   const tilt = new THREE.Group();
   tilt.rotation.z = isLeft ? -camberRad : camberRad;
   steerPivot.add(tilt);
 
+  // Внутрішня група обертання колеса навколо осі X (видно реальну пробуксовку в болоті й снігу!)
+  const spinGroup = new THREE.Group();
+  spinGroup.name = 'wheelSpin';
+  tilt.add(spinGroup);
+
   const sign = isLeft ? -1 : 1;
 
-  // 1. Гуашева шина з м'яким протектором
+  // 1. Фізична гума з вираженим протектором
   const tireGeo = new THREE.CylinderGeometry(radius, radius, width, 20);
   tireGeo.rotateZ(Math.PI * 0.5);
-  const tireMat = createGouacheMaterial({ color: 0x181d28, roughness: 0.85 });
+  const tireMat = new THREE.MeshStandardMaterial({ color: 0x151820, roughness: 0.86, metalness: 0.05 });
 
-  // 2. Глибокий темний барабан колеса всередині обода (НЕ перекриває спиці спереду!)
+  // 1.5. Динамічна кірка налиплого снігу / болотної грязюки на протекторі та плечах шини!
+  const coatGeo = new THREE.CylinderGeometry(radius * 1.022, radius * 1.022, width * 1.03, 18, 1, true);
+  coatGeo.rotateZ(Math.PI * 0.5);
+  const coatSideRing = new THREE.TorusGeometry(radius * 0.86, radius * 0.13, 6, 18);
+  coatSideRing.rotateY(Math.PI * 0.5);
+  coatSideRing.translate(sign * width * 0.46, 0, 0);
+  const mergedCoatGeo = mergeSafe([coatGeo, coatSideRing])!;
+  const coatMat = new THREE.MeshStandardMaterial({
+    color: 0xdbe7f6,
+    roughness: 0.82,
+    metalness: 0.02,
+    transparent: true,
+    opacity: 0.0,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+
+  // 2. Глибокий темний барабан колеса всередині обода
   const lipR = radius * 0.74;
   const barrelGeo = new THREE.CylinderGeometry(lipR * 0.88, lipR * 0.88, width * 0.82, 16);
   barrelGeo.rotateZ(Math.PI * 0.5);
-  const barrelMat = createGouacheMaterial({ color: 0x10141f, roughness: 0.90 });
+  const barrelMat = new THREE.MeshStandardMaterial({ color: 0x0e121b, roughness: 0.88, metalness: 0.15 });
 
-  // 3. Справжнє порожнисте кільце полірованої полиці диска (TorusGeometry — спиці відкриті на 100%!)
+  // 3. Порожнисте кільце полірованої полиці диска
   const lipRingGeo = new THREE.TorusGeometry(lipR * 0.93, radius * 0.056, 8, 20);
   lipRingGeo.rotateY(Math.PI * 0.5);
   lipRingGeo.translate(sign * width * 0.44, 0, 0);
-  const lipMat = createGouacheMaterial({ color: 0xcfd9e8, roughness: 0.30, metalness: 0.52 });
+  const lipMat = new THREE.MeshStandardMaterial({ color: 0xcfd9e8, roughness: 0.24, metalness: 0.72 });
 
-  // 4. Червоний гальмівний супорт Brembo за спицями
+  // 4. Червоний гальмівний супорт Brembo (закріплений на цапфі tilt, НЕ крутиться разом зі спицями!)
   const calGeo = new THREE.BoxGeometry(0.045, lipR * 0.46, lipR * 0.30);
   calGeo.translate(sign * width * 0.28, lipR * 0.16, -lipR * 0.42);
-  const calMat = createGouacheMaterial({ color: 0xc92a2a, roughness: 0.45 });
+  const calMat = new THREE.MeshStandardMaterial({ color: 0xc92a2a, roughness: 0.40, metalness: 0.25 });
 
   // 5. Увігнута 6-променева зірка спиць Volk TE37 / Watanabe!
   const spokeParts: THREE.BufferGeometry[] = [];
@@ -1009,17 +1047,31 @@ function buildConcaveWheel(
     spokeParts.push(sp);
   }
   const spokesGeo = mergeSafe(spokeParts)!;
-  const spokesMat = createGouacheMaterial({ color: rimHex, roughness: 0.35, metalness: 0.42 });
+  const spokesMat = new THREE.MeshStandardMaterial({ color: rimHex, roughness: 0.30, metalness: 0.62 });
 
-  disposables.push(tireGeo, tireMat, barrelGeo, barrelMat, lipRingGeo, lipMat, calGeo, calMat, spokesGeo, spokesMat);
-  tilt.add(
+  disposables.push(
+    tireGeo,
+    tireMat,
+    mergedCoatGeo,
+    coatMat,
+    barrelGeo,
+    barrelMat,
+    lipRingGeo,
+    lipMat,
+    calGeo,
+    calMat,
+    spokesGeo,
+    spokesMat
+  );
+  tilt.add(new THREE.Mesh(calGeo, calMat));
+  spinGroup.add(
     new THREE.Mesh(tireGeo, tireMat),
     new THREE.Mesh(barrelGeo, barrelMat),
-    new THREE.Mesh(calGeo, calMat),
     new THREE.Mesh(lipRingGeo, lipMat),
-    new THREE.Mesh(spokesGeo, spokesMat)
+    new THREE.Mesh(spokesGeo, spokesMat),
+    new THREE.Mesh(mergedCoatGeo, coatMat)
   );
-  return steerPivot;
+  return { group: steerPivot, coatMat };
 }
 
 function hexToCss(hex: number): string {

@@ -23,6 +23,8 @@ import { ScreenRotationMode } from './touchControls';
 export interface HudCallbacks {
   onSelectWeather: (index: number) => void;
   onCycleTires: () => void;
+  onToggleDiffLock?: () => void;
+  onToggleLowGear?: () => void;
   onToggleCamera: () => void;
   onToggleMute: () => void;
   onResetCar: () => void;
@@ -48,6 +50,9 @@ export class GameHud {
   private envPanelEl!: HTMLElement;
   private garageModalEl!: HTMLElement;
   private garageBtnEl!: HTMLButtonElement;
+  private diffLockBtnEl!: HTMLButtonElement;
+  private lowGearBtnEl!: HTMLButtonElement;
+  private terrainReadoutEl!: HTMLElement;
   private drawerToggleBtn!: HTMLButtonElement;
   private rotateBtnEl!: HTMLButtonElement;
   private fsBtnEl!: HTMLButtonElement;
@@ -105,11 +110,14 @@ export class GameHud {
           <div class="hf-tuner-strip">
             <span class="hf-badge">HEAT<em>FIVE</em></span>
             <button class="hf-skew-btn accent" id="hf-garage-btn" type="button"><span>GARAGE [G]</span></button>
-            <button class="hf-skew-btn" id="hf-stylelab-btn" type="button"><span>MEET [V]</span></button>
+            <button class="hf-skew-btn" id="hf-diff-btn" type="button" title="Блокування диференціала [Q]"><span>DIFF [Q]</span></button>
+            <button class="hf-skew-btn" id="hf-low-btn" type="button" title="Понижена передача [E]"><span>LOW [E]</span></button>
+            <button class="hf-skew-btn" id="hf-stylelab-btn" type="button"><span>CONVOY [V]</span></button>
             <button class="hf-skew-btn" id="hf-drawer-toggle" type="button"><span>SETUP</span></button>
             <button class="hf-skew-btn mob-only" id="hf-fs-btn" type="button" title="Повний екран"><span>FULL</span></button>
             <button class="hf-skew-btn mob-only" id="hf-rotate-btn" type="button" title="Орієнтація"><span>ROT</span></button>
           </div>
+          <div class="hf-terrain-readout" id="hf-terrain-readout">СНІГ · КОЛІЯ 5 СМ</div>
 
           <div class="hf-setup-dropdown" id="hf-drawer-body">
             <div class="hf-setup-label">ПОГОДА ТА ПОКРИТТЯ [1–4]</div>
@@ -231,10 +239,10 @@ export class GameHud {
 
       <div class="hf-bottom-keys hf-desktop-only">
         <span><kbd>WASD</kbd> DRIVE</span>
-        <span><kbd>SPACE</kbd> E-BRAKE</span>
-        <span><kbd>SHIFT</kbd> N2O</span>
+        <span><kbd>Q</kbd> DIFF LOCK</span>
+        <span><kbd>E</kbd> LOW GEAR</span>
+        <span><kbd>T</kbd> ШИНИ</span>
         <span><kbd>G</kbd> GARAGE</span>
-        <span><kbd>V</kbd> MEET</span>
         <span><kbd>C</kbd> CAM</span>
       </div>
     `;
@@ -244,6 +252,9 @@ export class GameHud {
     this.envPanelEl = this.root.querySelector('#hf-env-panel')!;
     this.garageModalEl = this.root.querySelector('#hf-garage-sheet')!;
     this.garageBtnEl = this.root.querySelector('#hf-garage-btn') as HTMLButtonElement;
+    this.diffLockBtnEl = this.root.querySelector('#hf-diff-btn') as HTMLButtonElement;
+    this.lowGearBtnEl = this.root.querySelector('#hf-low-btn') as HTMLButtonElement;
+    this.terrainReadoutEl = this.root.querySelector('#hf-terrain-readout')!;
     this.drawerToggleBtn = this.root.querySelector('#hf-drawer-toggle') as HTMLButtonElement;
     this.rotateBtnEl = this.root.querySelector('#hf-rotate-btn') as HTMLButtonElement;
     this.fsBtnEl = this.root.querySelector('#hf-fs-btn') as HTMLButtonElement;
@@ -258,6 +269,8 @@ export class GameHud {
     this.bakeStaticTachometerFace();
 
     this.garageBtnEl.addEventListener('click', () => this.toggleGarage());
+    this.diffLockBtnEl.addEventListener('click', () => cb.onToggleDiffLock?.());
+    this.lowGearBtnEl.addEventListener('click', () => cb.onToggleLowGear?.());
     this.root.querySelector('#hf-g-close')!.addEventListener('click', () => this.toggleGarage(false));
     this.rotateBtnEl.addEventListener('click', () => cb.onCycleRotation());
     this.fsBtnEl.addEventListener('click', () => cb.onToggleFullscreen());
@@ -502,9 +515,9 @@ export class GameHud {
     ctx.stroke();
     ctx.restore();
 
-    // 3. Цифри передачі та швидкості
+    // 3. Цифри передачі та швидкості (L — коли ввімкнено Понижену передачу Low Gear!)
     const isRev = car.vx * -Math.sin(car.yaw) + car.vz * -Math.cos(car.yaw) < -1.0;
-    const gearStr = isRev ? 'R' : String(car.gear);
+    const gearStr = isRev ? 'R' : car.lowGear ? 'L' : String(car.gear);
     const speedStr = String(Math.round(car.speedKmh));
 
     ctx.fillStyle = '#fbbf24';
@@ -583,52 +596,24 @@ export class GameHud {
     const toPx = (wx: number) => ((wx + layout.halfExtent) / span) * S;
     const toPz = (wz: number) => ((wz + layout.halfExtent) / span) * S;
 
-    ctx.fillStyle = '#1b2638';
+    ctx.fillStyle = '#09111f';
     ctx.fillRect(0, 0, S, S);
 
-    ctx.fillStyle = '#2d4232';
-    ctx.beginPath();
-    ctx.roundRect(toPx(6), toPz(-48), (170 / span) * S, (144 / span) * S, 6);
-    ctx.fill();
-
-    ctx.fillStyle = '#223330';
-    ctx.fillRect(0, toPz(74), S, S - toPz(74));
-
-    ctx.fillStyle = '#c8aa82';
-    for (const gb of layout.golfBunkers) {
-      ctx.beginPath();
-      ctx.ellipse(
-        toPx(gb.x),
-        toPz(gb.z),
-        Math.max(1.5, (gb.rx / span) * S),
-        Math.max(1.2, (gb.rz / span) * S),
-        gb.yaw,
-        0,
-        Math.PI * 2
-      );
-      ctx.fill();
-    }
-
+    // Кольорове кодування 3 зон маршруту Етапу 1: Сніг (світло-блакитний), Болото (торф'яно-бурштиновий), Гірський Асфальт (графітовий)!
     for (const r of layout.roads) {
-      const pts = sampleSplinePoints(r, 0.25);
-      ctx.beginPath();
-      pts.forEach((p, idx) => {
-        if (idx === 0) ctx.moveTo(toPx(p.x), toPz(p.z));
-        else ctx.lineTo(toPx(p.x), toPz(p.z));
-      });
-      if (r.closed) ctx.closePath();
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.lineWidth = r.kind === 'asphalt' ? 3.2 : 1.8;
-      ctx.strokeStyle = r.kind === 'asphalt' ? '#94a8c9' : '#b89468';
-      ctx.stroke();
-    }
-
-    ctx.fillStyle = '#fb923c';
-    for (const rm of layout.ramps) {
-      ctx.beginPath();
-      ctx.arc(toPx(rm.x), toPz(rm.z), 2.0, 0, Math.PI * 2);
-      ctx.fill();
+      const pts = sampleSplinePoints(r, 0.65);
+      for (let i = 0; i < pts.length; i++) {
+        const p0 = pts[i];
+        const p1 = pts[(i + 1) % pts.length];
+        const u = i / pts.length;
+        ctx.beginPath();
+        ctx.moveTo(toPx(p0.x), toPz(p0.z));
+        ctx.lineTo(toPx(p1.x), toPz(p1.z));
+        ctx.lineCap = 'round';
+        ctx.lineWidth = 4.2;
+        ctx.strokeStyle = u < 0.37 ? '#cde2ff' : u < 0.69 ? '#c27c3e' : '#6b82a6';
+        ctx.stroke();
+      }
     }
 
     this.minimapStaticCanvas = off;
@@ -992,15 +977,37 @@ export class GameHud {
     this.tireBtnEl.textContent = `ШИНИ: ${tires.name}`;
     this.tireGarageBtnEl.textContent = `ШИНИ: ${tires.name}`;
 
-    this.cameraBtnEl.textContent = camMode === 'fixed' ? '[C] КАМЕРА: ІЗОМЕТРІЯ' : '[C] КАМЕРА: БАМПЕР/ЗАД';
+    this.cameraBtnEl.textContent = camMode === 'chase' ? '[C] КАМЕРА: НІЧНИЙ ДРОН' : '[C] КАМЕРА: КОЛЕСА/КОЛІЯ';
     this.muteBtnEl.textContent = muted ? '[M] ЗВУК: ВИМК' : '[M] ЗВУК: УВІМК';
     this.rotateBtnEl.classList.toggle('active', rotMode !== 'auto');
     void TIRE_COMPOUNDS;
   }
 
-  update(car: VehiclePhysics, weather: WeatherPreset): void {
+  update(car: VehiclePhysics, _weather: WeatherPreset): void {
     this.drawMinimapLive(car);
     this.drawAnalogTachometer(car);
+
+    this.diffLockBtnEl.classList.toggle('active', car.diffLock);
+    this.lowGearBtnEl.classList.toggle('active', car.lowGear);
+
+    const rutCm = Math.round(car.avgSinkDepth * 100);
+    const mudPct = Math.round(
+      ((car.wheels[0].mudCoat + car.wheels[1].mudCoat + car.wheels[2].mudCoat + car.wheels[3].mudCoat) * 0.25) * 100
+    );
+    const snowPct = Math.round(
+      ((car.wheels[0].snowCoat + car.wheels[1].snowCoat + car.wheels[2].snowCoat + car.wheels[3].snowCoat) * 0.25) * 100
+    );
+
+    if (car.dominantBiome === 'swamp_mud') {
+      this.terrainReadoutEl.textContent = `БОЛОТО · КОЛІЯ ${rutCm} СМ · ГЛИНА НА ШИНАХ ${mudPct}%`;
+    } else if (car.dominantBiome === 'snow_verge') {
+      this.terrainReadoutEl.textContent = `СНІГ · КОЛІЯ ${rutCm} СМ · СНІГ НА ШИНАХ ${snowPct}%`;
+    } else {
+      this.terrainReadoutEl.textContent =
+        mudPct > 8 || snowPct > 8
+          ? `АСФАЛЬТ · ОЧИЩЕННЯ ПРОТЕКТОРА (${Math.max(mudPct, snowPct)}%)`
+          : 'ГІРСЬКИЙ АСФАЛЬТ · ЧИСТИЙ ЗАЧІП';
+    }
 
     this.scoreEl.textContent = car.totalScore.toLocaleString('uk-UA');
     if (car.currentCombo > 10) {
@@ -1011,24 +1018,15 @@ export class GameHud {
       this.comboBoxEl.classList.remove('visible');
     }
 
-    const isRallyReady = car.spec.id === 'r34' || car.tuning.suspension === 'rally';
-
-    if (car.isAirborne && car.airTime > 0.12) {
-      this.surfaceBannerEl.textContent = 'AIRTIME · БОНУС ТРАМПЛІНА';
+    if (car.bellyScrape > 0.35 && car.speedKmh < 18) {
+      this.surfaceBannerEl.textContent =
+        car.diffLock && car.lowGear
+          ? 'ДНИЩЕ ЧЕРКАЄ КОЛІЮ · ПРАЦЮЙ КЕРМОМ АБО ПІДНІМИ КЛІРЕНС [G]'
+          : 'СІВ НА ДНИЩЕ В КОЛІЇ · УВІМКНИ DIFF LOCK [Q] ТА LOW GEAR [E]!';
+      this.surfaceBannerEl.className = 'hf-surface-alert show heat';
+    } else if (car.dominantBiome === 'swamp_mud' && car.wheels[2].slipRatio > 0.85 && !car.lowGear) {
+      this.surfaceBannerEl.textContent = 'СИЛЬНА ПРОБУКСОВКА ЗАРИВАЄ КОЛЕСА · СПРОБУЙ LOW [E] АБО БОЛОТЯНІ ШИНИ [T]';
       this.surfaceBannerEl.className = 'hf-surface-alert show hydro';
-    } else if (car.dominantBiome === 'swamp_mud' && car.speedKmh > 6) {
-      this.surfaceBannerEl.textContent = isRallyReady
-        ? 'GRAVEL LIFT · ПОВНИЙ ХІД КРІЗЬ ТРЯСОВИНУ'
-        : 'НИЗЬКИЙ КЛІРЕНС В’ЯЗНЕ · ПОСТАВ GRAVEL LIFT У GARAGE [G]';
-      this.surfaceBannerEl.className = isRallyReady
-        ? 'hf-surface-alert show hydro'
-        : 'hf-surface-alert show heat';
-    } else if (!weather.isIceMode && car.hydroplaneLevel > 0.42) {
-      this.surfaceBannerEl.textContent = 'HYDROPLANE · ЗРИВ ШИН НА ВОДІ';
-      this.surfaceBannerEl.className = 'hf-surface-alert show hydro';
-    } else if (weather.isIceMode && car.hydroplaneLevel > 0.36) {
-      this.surfaceBannerEl.textContent = 'BLACK ICE · КОНТРОЛЮЙ ГАЗ';
-      this.surfaceBannerEl.className = 'hf-surface-alert show ice';
     } else {
       this.surfaceBannerEl.className = 'hf-surface-alert';
     }

@@ -1,4 +1,5 @@
 import { ControlState } from '../core/input';
+import { DeformableTerrainSystem } from '../rendering/deformableTerrain';
 import {
   CAR_CATALOG,
   CarSpec,
@@ -17,9 +18,16 @@ import { TireCompound, WeatherPreset } from '../world/weatherPresets';
 export interface WheelTelemetry {
   wx: number;
   wz: number;
+  worldY: number;
   surface: SurfaceKind;
   puddleDepth: number;
-  slipRatio: number;
+  sinkDepth: number;       // м (глибина занурення шини в сніг або болото)
+  suspOffset: number;      // м (хід колеса у підвісці на купинах/коліях)
+  slipRatio: number;       // інтенсивність пробуксовки
+  wheelAngularVel: number; // рад/с (реальна швидкість обертання колеса)
+  mudCoat: number;         // 0..1 налиплий шар болотної глини на протекторі
+  snowCoat: number;        // 0..1 налиплий шар снігу на протекторі
+  shedRate: number;        // 0..1 інтенсивність злітання грудок бруду/снігу на швидкості
   waterSpray: number;
 }
 
@@ -44,9 +52,16 @@ export class VehiclePhysics {
   public yawRate = 0;
 
   public isAirborne = false;
+  public airClearance = 0;
   public airTime = 0;
   public justLanded = false;
-  public dominantBiome: SurfaceKind = 'asphalt_wet';
+  public dominantBiome: SurfaceKind = 'snow_verge';
+
+  // Позашляхові режими трансмісії у дусі MudRunner / SnowRunner!
+  public diffLock = false;
+  public lowGear = false;
+  public bellyScrape = 0;  // 0..1 чи сіло авто днищем на гребінь колії!
+  public avgSinkDepth = 0; // м (середня глибина колії під колесами)
 
   public steerAngle = 0;
   public gear = 1;
@@ -82,10 +97,10 @@ export class VehiclePhysics {
   public spec: CarSpec = CAR_CATALOG[1];
 
   public wheels: [WheelTelemetry, WheelTelemetry, WheelTelemetry, WheelTelemetry] = [
-    { wx: 0, wz: 0, surface: 'asphalt_wet', puddleDepth: 0, slipRatio: 0, waterSpray: 0 },
-    { wx: 0, wz: 0, surface: 'asphalt_wet', puddleDepth: 0, slipRatio: 0, waterSpray: 0 },
-    { wx: 0, wz: 0, surface: 'asphalt_wet', puddleDepth: 0, slipRatio: 0, waterSpray: 0 },
-    { wx: 0, wz: 0, surface: 'asphalt_wet', puddleDepth: 0, slipRatio: 0, waterSpray: 0 },
+    this.makeEmptyWheel(),
+    this.makeEmptyWheel(),
+    this.makeEmptyWheel(),
+    this.makeEmptyWheel(),
   ];
 
   public collisionEvents: CollisionEvent[] = [];
@@ -96,9 +111,38 @@ export class VehiclePhysics {
     }
   }
 
+  private makeEmptyWheel(): WheelTelemetry {
+    return {
+      wx: 0,
+      wz: 0,
+      worldY: 0,
+      surface: 'snow_verge',
+      puddleDepth: 0,
+      sinkDepth: 0,
+      suspOffset: 0,
+      slipRatio: 0,
+      wheelAngularVel: 0,
+      mudCoat: 0,
+      snowCoat: 0.25,
+      shedRate: 0,
+      waterSpray: 0,
+    };
+  }
+
   public applyTuning(t: TuningConfig): void {
     this.tuning = { ...t };
     this.spec = CAR_CATALOG[t.carIndex] ?? CAR_CATALOG[0];
+  }
+
+  public toggleDiffLock(): boolean {
+    this.diffLock = !this.diffLock;
+    return this.diffLock;
+  }
+
+  public toggleLowGear(): boolean {
+    this.lowGear = !this.lowGear;
+    if (this.lowGear) this.gear = 1;
+    return this.lowGear;
   }
 
   reset(x = SPAWN_POSE.x, z = SPAWN_POSE.z, yaw = SPAWN_POSE.yaw): void {
@@ -111,8 +155,11 @@ export class VehiclePhysics {
     this.vz = 0;
     this.yawRate = 0;
     this.isAirborne = false;
+    this.airClearance = 0;
     this.airTime = 0;
     this.justLanded = false;
+    this.bellyScrape = 0;
+    this.avgSinkDepth = 0;
     this.steerAngle = 0;
     this.gear = 1;
     this.rpm = 900;
@@ -126,6 +173,12 @@ export class VehiclePhysics {
     this.bodyPitch = 0;
     this.bodyHeave = 0;
     this.heaveVel = 0;
+    for (let i = 0; i < 4; i++) {
+      this.wheels[i].sinkDepth = 0.04;
+      this.wheels[i].mudCoat = 0;
+      this.wheels[i].snowCoat = 0.22;
+      this.wheels[i].wheelAngularVel = 0;
+    }
   }
 
   get speedMs(): number {
@@ -141,7 +194,8 @@ export class VehiclePhysics {
     ctrl: ControlState,
     layout: CityDistrictLayout,
     weather: WeatherPreset,
-    tires: TireCompound
+    tires: TireCompound,
+    terrain?: DeformableTerrainSystem
   ): void {
     this.collisionEvents.length = 0;
     this.justShifted = false;
@@ -155,11 +209,26 @@ export class VehiclePhysics {
     const engineLvl = this.tuning.engineLevel;
     const aeroStage = this.tuning.aeroStage;
 
-    const engineSpeedMult = 1.0 + (engineLvl - 1) * 0.122;
-    const engineTorqueMult = 1.0 + (engineLvl - 1) * 0.155;
-    const tireOffroadMult =
-      tires.id === 'winter_stud' ? 1.16 : tires.id === 'wet_tread' ? 1.06 : tires.id === 'all_season' ? 1.02 : 0.88;
-    const offroadFactor = Math.min(1.30, spec.offroadRetention * susp.offroadBonus * tireOffroadMult);
+    const engineSpeedMult = 1.0 + (engineLvl - 1) * 0.12;
+    const engineTorqueMult = 1.0 + (engineLvl - 1) * 0.15;
+
+    // Флотація та зачіп шини в глибокому снігу й болоті!
+    const tireMudBite =
+      tires.id === 'winter_stud'
+        ? 1.42
+        : tires.id === 'all_season'
+          ? 1.12
+          : tires.id === 'wet_tread'
+            ? 0.92
+            : 0.56; // Сліки безпорадно миляться в болоті й снігу!
+    const isAwdCar = spec.id === 'r34' || this.tuning.suspension === 'rally';
+    const diffBonus = this.diffLock ? 1.28 : isAwdCar ? 1.14 : 1.0;
+    const offroadCapability = spec.offroadRetention * susp.offroadBonus * tireMudBite * diffBonus;
+
+    // Реальний кліренс під днищем (від 9.5 см на Stance до 23 см на Ралі +7 см!)
+    const effectiveClearance = Math.max(0.085, spec.groundClearance + susp.rideDelta + 0.03);
+    const wheelRadius = 0.285 * spec.wheelScale;
+    const wheelHalfWidth = 0.12 * spec.wheelScale + (aeroStage >= 2 ? 0.018 : 0);
 
     const sinY = Math.sin(this.yaw);
     const cosY = Math.cos(this.yaw);
@@ -172,153 +241,188 @@ export class VehiclePhysics {
     let vLateral = this.vx * rightX + this.vz * rightZ;
     const speed = Math.hypot(vForward, vLateral);
 
-    const halfTrack = spec.width * 0.47;
-    const halfWb = spec.length * 0.31;
+    const halfTrack = spec.width * 0.465;
+    const halfWb = spec.length * 0.295;
     const wheelOffsets: [number, number][] = [
-      [-halfTrack, halfWb],
-      [halfTrack, halfWb],
-      [-halfTrack, -halfWb],
-      [halfTrack, -halfWb],
+      [-halfTrack, halfWb],  // 0: FL
+      [halfTrack, halfWb],   // 1: FR
+      [-halfTrack, -halfWb], // 2: RL
+      [halfTrack, -halfWb],  // 3: RR
     ];
 
     let frontGripSum = 0;
     let rearGripSum = 0;
-    let puddleSubmersion = 0;
-    let leftWater = 0;
-    let rightWater = 0;
-    let curbBump = 0;
+    let leftBulldoze = 0;
+    let rightBulldoze = 0;
+    let sinkSum = 0;
     let mudWheels = 0;
-    let sandWheels = 0;
-    let dirtWheels = 0;
-    let grassWheels = 0;
+    let snowWheels = 0;
+    let waterSubmersion = 0;
 
     for (let i = 0; i < 4; i++) {
       const [ox, oz] = wheelOffsets[i];
       const wx = this.x + rightX * ox + fwdX * oz;
       const wz = this.z + rightZ * ox + fwdZ * oz;
-      const prevOnSidewalk = this.wheels[i].surface === 'sidewalk' || this.wheels[i].surface === 'snow_verge';
-      const sample = sampleWorldSurface(wx, wz, layout, weather);
+      const w = this.wheels[i];
+      w.wx = wx;
+      w.wz = wz;
 
-      if (!this.isAirborne && sample.onSidewalk && !prevOnSidewalk && speed > 3.5) {
-        curbBump = Math.max(curbBump, Math.min(1, speed / 22));
-      }
+      if (terrain) {
+        const ts = terrain.sampleAt(wx, wz);
+        w.worldY = ts.worldHeight;
 
-      let wheelGrip = weather.baseGrip;
-      if (sample.kind === 'asphalt_dry') {
-        wheelGrip *= tires.dryGripMult * susp.tarmacBonus;
-      } else if (sample.kind === 'asphalt_wet') {
-        wheelGrip *= tires.wetGripMult * susp.tarmacBonus;
-      } else if (sample.kind === 'puddle') {
-        const mix = sample.puddleDepth;
-        const puddleG = weather.puddleGrip * tires.wetGripMult * (0.85 + offroadFactor * 0.25);
-        wheelGrip = wheelGrip * tires.wetGripMult * (1 - mix) + puddleG * mix;
-        if (!this.isAirborne) {
-          puddleSubmersion += mix * 0.25;
-          if (i === 0 || i === 2) leftWater += mix * 0.5;
-          else rightWater += mix * 0.5;
+        if (ts.zone === 'mud') {
+          w.surface = 'swamp_mud';
+          mudWheels++;
+        } else if (ts.zone === 'snow') {
+          w.surface = 'snow_verge';
+          snowWheels++;
+        } else {
+          w.surface = weather.wetness > 0.35 ? 'asphalt_wet' : 'asphalt_dry';
         }
-      } else if (sample.kind === 'black_ice') {
-        const mix = sample.puddleDepth;
-        const iceG = weather.puddleGrip * tires.iceGripMult;
-        wheelGrip = wheelGrip * (1 - mix) + iceG * mix;
-        if (!this.isAirborne) puddleSubmersion += mix * 0.22;
-      } else if (sample.kind === 'golf_fairway') {
-        wheelGrip = 0.78 + offroadFactor * 0.19;
-        grassWheels++;
-      } else if (sample.kind === 'forest_dirt') {
-        wheelGrip = 0.75 + offroadFactor * 0.24;
-        dirtWheels++;
-      } else if (sample.kind === 'sand_bunker') {
-        wheelGrip = 0.56 + offroadFactor * 0.30;
-        sandWheels++;
-      } else if (sample.kind === 'swamp_mud') {
-        wheelGrip = 0.48 + offroadFactor * 0.36;
-        mudWheels++;
-      } else if (sample.kind === 'snow_verge') {
-        wheelGrip = (0.50 + offroadFactor * 0.28) * tires.iceGripMult;
-      } else if (sample.kind === 'sidewalk') {
-        wheelGrip = 0.82 + offroadFactor * 0.14;
+        w.puddleDepth = ts.waterLevel;
+        waterSubmersion += ts.waterLevel * 0.25;
+
+        // 1. ЧЕСНЕ ЗАНУРЕННЯ КОЛЕСА В ҐРУНТ (Spintires / MudRunner terramechanics!)
+        if (!this.isAirborne && ts.softness > 0.06) {
+          const massLoad = spec.massKg / 1320;
+          const flotation = (tireMudBite * 0.65 + susp.offroadBonus * 0.35);
+          // Базова рівноважна глибина колії під вагою авто
+          let targetSink = ts.softness * (ts.zone === 'mud' ? 0.25 : 0.17) * (massLoad / Math.max(0.65, flotation));
+
+          // Якщо гравець газує «в підлогу» з великою пробуксовкою без пониженої передачі — колеса ЗАРИВАЮТЬСЯ глибше!
+          const isDrivenWheel = isAwdCar || this.diffLock || i >= 2;
+          if (isDrivenWheel && w.slipRatio > 0.35 && Math.abs(ctrl.throttle) > 0.25) {
+            const digMult = this.lowGear ? 0.22 : 1.0;
+            targetSink += w.slipRatio * ts.softness * 0.13 * digMult;
+          }
+          targetSink = Math.min(0.33, targetSink);
+          w.sinkDepth += (targetSink - w.sinkDepth) * Math.min(1, dt * 7.5);
+        } else {
+          w.sinkDepth += (0 - w.sinkDepth) * Math.min(1, dt * 11.0);
+        }
+
+        // 2. ЗЧЕПЛЕННЯ ШИНИ З УРАХУВАННЯМ НАЛИПЛОЇ БАГНЮКИ (замилювання протектора на сліках!)
+        const cloggedPenalty = w.mudCoat * (tires.id === 'slick' ? 0.42 : tires.id === 'winter_stud' ? 0.08 : 0.22);
+        let wheelGrip = 1.0;
+        if (ts.zone === 'asphalt') {
+          wheelGrip = (weather.wetness > 0.35 ? tires.wetGripMult : tires.dryGripMult) * susp.tarmacBonus * (1.0 - cloggedPenalty * 0.55);
+        } else if (ts.zone === 'snow') {
+          // Коли шина прорізала сніг до мерзлої землі (rutWear > 0.5), зчеплення зростає!
+          const bottomBite = 1.0 + ts.rutWear * 0.22;
+          wheelGrip = (0.42 + 0.38 * tireMudBite) * bottomBite * (this.diffLock ? 1.15 : 1.0);
+        } else {
+          // У болоті вирішують ґрунтозачепи, повний привід та блокування диференціала!
+          const waterSlip = 1.0 - ts.waterLevel * (tires.id === 'winter_stud' ? 0.14 : 0.32);
+          wheelGrip = (0.30 + 0.44 * tireMudBite) * waterSlip * (1.0 - cloggedPenalty) * (this.diffLock ? 1.24 : 1.0);
+        }
+
+        if (i < 2) frontGripSum += wheelGrip * 0.5;
+        else rearGripSum += wheelGrip * 0.5;
+
+        // 3. БУЛЬДОЗЕРНИЙ ОПІР КОЛІЇ (лівий vs правий борт — машину реально тягне в глибший замет чи колію!)
+        const bulldoze = !this.isAirborne ? (w.sinkDepth * w.sinkDepth * 28.0 + w.sinkDepth * ts.softness * 2.2) : 0;
+        if (i === 0 || i === 2) leftBulldoze += bulldoze;
+        else rightBulldoze += bulldoze;
+
+        // 4. НАКОПИЧЕННЯ СНІГУ ТА БАГНЮКИ НА КОЛЕСАХ + САМООЧИЩЕННЯ НА АСФАЛЬТІ!
+        const wheelLinearSpeed = Math.abs(w.wheelAngularVel) * wheelRadius;
+        w.shedRate = 0;
+        if (!this.isAirborne) {
+          if (ts.zone === 'mud') {
+            const buildRate = (0.35 + w.slipRatio * 1.45 + speed * 0.06) * ts.mudAmount;
+            w.mudCoat = Math.min(0.95, w.mudCoat + dt * buildRate);
+            w.snowCoat = Math.max(0, w.snowCoat - dt * 1.4); // болото змиває білий сніг
+          } else if (ts.zone === 'snow') {
+            const buildRate = (0.30 + w.slipRatio * 1.15 + speed * 0.05) * ts.snowAmount;
+            w.snowCoat = Math.min(0.90, w.snowCoat + dt * buildRate);
+            w.mudCoat = Math.max(0, w.mudCoat - dt * 0.65);
+          } else {
+            // На чистому асфальті на швидкості грудки бруду й снігу відцентрово злітають з коліс!
+            const centrifugal = Math.max(0.08, (wheelLinearSpeed - 3.0) * 0.085);
+            const prevTotal = w.mudCoat + w.snowCoat;
+            w.mudCoat = Math.max(0, w.mudCoat - dt * centrifugal);
+            w.snowCoat = Math.max(0, w.snowCoat - dt * centrifugal * 1.35);
+            const lost = Math.max(0, prevTotal - (w.mudCoat + w.snowCoat));
+            w.shedRate = Math.min(1, (lost / Math.max(0.001, dt)) * 1.8);
+          }
+        }
+      } else {
+        const sample = sampleWorldSurface(wx, wz, layout, weather);
+        w.worldY = 0;
+        w.surface = sample.kind;
+        w.puddleDepth = sample.puddleDepth;
+        w.sinkDepth = 0;
+        frontGripSum += 0.48;
+        rearGripSum += 0.48;
       }
 
-      if (i < 2) frontGripSum += wheelGrip * 0.5;
-      else rearGripSum += wheelGrip * 0.5;
-
-      this.wheels[i].wx = wx;
-      this.wheels[i].wz = wz;
-      this.wheels[i].surface = sample.kind;
-      this.wheels[i].puddleDepth = sample.puddleDepth;
+      sinkSum += w.sinkDepth * 0.25;
     }
 
-    if (mudWheels >= 2 && !this.isAirborne) this.dominantBiome = 'swamp_mud';
-    else if (sandWheels >= 2 && !this.isAirborne) this.dominantBiome = 'sand_bunker';
-    else if (dirtWheels >= 2 && !this.isAirborne) this.dominantBiome = 'forest_dirt';
-    else if (grassWheels >= 2 && !this.isAirborne) this.dominantBiome = 'golf_fairway';
-    else this.dominantBiome = this.wheels[2].surface;
+    this.avgSinkDepth = sinkSum;
+    if (mudWheels >= 2) this.dominantBiome = 'swamp_mud';
+    else if (snowWheels >= 2) this.dominantBiome = 'snow_verge';
+    else this.dominantBiome = weather.wetness > 0.35 ? 'asphalt_wet' : 'asphalt_dry';
 
-    const aeroDownforce = 1.0 + aeroStage * 0.055 * Math.min(1.5, speed / 26);
+    // ПЕРЕВІРКА ПОСАДКИ НА ДНИЩЕ («СІВ НА ПУЗО» В КОЛІЇ — класика MudRunner!)
+    if (!this.isAirborne && terrain) {
+      const centerSample = terrain.sampleAt(this.x, this.z);
+      const wheelAvgGroundY =
+        (this.wheels[0].worldY + this.wheels[1].worldY + this.wheels[2].worldY + this.wheels[3].worldY) * 0.25 -
+        this.avgSinkDepth * 0.45;
+      const crownProtrusion = Math.max(0, centerSample.worldHeight - wheelAvgGroundY);
+      const clearanceDeficit = Math.max(0, this.avgSinkDepth * 0.85 + crownProtrusion * 0.65 - effectiveClearance);
+      this.bellyScrape = Math.min(1.0, clearanceDeficit / 0.11);
+    } else {
+      this.bellyScrape = 0;
+    }
+
+    const aeroDownforce = 1.0 + aeroStage * 0.05 * Math.min(1.5, speed / 26);
     frontGripSum *= aeroDownforce;
     rearGripSum *= aeroDownforce;
 
-    if (curbBump > 0 && !this.isAirborne) {
-      this.heaveVel += (curbBump * 1.6) / susp.rollStiffness;
-    }
-
-    const hydroResist = tires.hydroplaneResist * (0.85 + offroadFactor * 0.35);
-    const hydroSpeedThreshold = 13.5 * hydroResist;
-    let targetHydro = 0;
-    if (!this.isAirborne && !weather.isIceMode && puddleSubmersion > 0.12 && speed > hydroSpeedThreshold) {
-      const overSpeed = Math.min(1.3, (speed - hydroSpeedThreshold) / 13.0);
-      targetHydro = Math.min(1, puddleSubmersion * overSpeed * weather.hydroplaneSeverity * 1.35);
-    } else if (!this.isAirborne && weather.isIceMode && puddleSubmersion > 0.15 && speed > 7.5) {
-      targetHydro = Math.min(1, (puddleSubmersion * 1.15) / Math.max(0.65, tires.iceGripMult));
-    }
-
-    const hydroLerp = targetHydro > this.hydroplaneLevel ? 10.5 : 4.5;
-    this.hydroplaneLevel += (targetHydro - this.hydroplaneLevel) * Math.min(1, dt * hydroLerp);
-
-    if (!this.isAirborne && !weather.isIceMode && speed > 10 && Math.abs(rightWater - leftWater) > 0.18) {
-      const waterPull = ((rightWater - leftWater) * (speed / 26) * 1.1) / (spec.massKg / 1250);
-      this.yawRate -= waterPull * dt;
-    }
-
-    const absSlipAngle = Math.atan2(Math.abs(vLateral), Math.max(1.8, Math.abs(vForward)));
-    this.driftAngleDeg = (absSlipAngle * 180) / Math.PI;
-    if (!this.isAirborne && weather.wetness < 0.15 && this.driftAngleDeg > 18 && speed > 9 && grassWheels === 0 && mudWheels === 0) {
-      this.rearTireHeat = Math.min(1, this.rearTireHeat + dt * 0.12);
-    } else {
-      this.rearTireHeat = Math.max(0, this.rearTireHeat - dt * (weather.wetness > 0.4 || mudWheels > 0 ? 0.45 : 0.18));
-    }
-    rearGripSum *= 1.0 - this.rearTireHeat * 0.15;
-
+    // КОРОБКА ПЕРЕДАЧ (з підтримкою ПОНИЖЕНОЇ ПЕРЕДАЧІ LOW GEAR [E]!)
     const topMaxMs = spec.baseMaxSpeedMs * engineSpeedMult;
-    const gearRatios = [0.28, 0.47, 0.66, 0.84, 1.0];
+    const gearRatios = [0.27, 0.46, 0.65, 0.84, 1.0];
     if (this.shiftCooldown > 0) this.shiftCooldown -= dt;
     const absFwd = Math.abs(vForward);
 
-    if (this.shiftCooldown <= 0 && !this.isAirborne) {
+    if (this.lowGear) {
+      this.gear = 1;
+    } else if (this.shiftCooldown <= 0 && !this.isAirborne) {
       const curGearMax = topMaxMs * gearRatios[this.gear - 1];
       const prevGearMax = this.gear > 1 ? topMaxMs * gearRatios[this.gear - 2] : 0;
-      if (this.gear < 5 && absFwd > curGearMax * 0.91 && ctrl.throttle > 0.3) {
+      if (this.gear < 5 && absFwd > curGearMax * 0.90 && ctrl.throttle > 0.3 && mudWheels < 3) {
         this.gear++;
         this.shiftCooldown = 0.24;
         this.justShifted = true;
         if (engineLvl >= 3) this.backfireTimer = 0.08;
-      } else if (this.gear > 1 && absFwd < prevGearMax * 0.73) {
+      } else if (this.gear > 1 && (absFwd < prevGearMax * 0.74 || (mudWheels >= 3 && absFwd < 12))) {
         this.gear--;
         this.shiftCooldown = 0.18;
       }
     }
 
-    const gearCap = topMaxMs * gearRatios[this.gear - 1];
-    const targetRpm = 900 + Math.min(1.06, absFwd / Math.max(4, gearCap)) * 6200 + ctrl.throttle * (this.isAirborne ? 1100 : 420);
+    const lowGearCapMs = 7.2; // ~26 км/год тяговий режим повзучої передачі L!
+    const gearCap = this.lowGear ? lowGearCapMs : topMaxMs * gearRatios[this.gear - 1];
+
+    // Якщо колеса буксують у багнюці чи снігу — оберти двигуна злітають вище швидкості кузова!
+    const avgSlip = (this.wheels[2].slipRatio + this.wheels[3].slipRatio) * 0.5;
+    const slipRpmAdd = !this.isAirborne ? Math.min(2800, avgSlip * 1950 * ctrl.throttle) : 0;
+    const targetRpm =
+      900 +
+      Math.min(1.06, absFwd / Math.max(3.5, gearCap)) * 6000 +
+      slipRpmAdd +
+      ctrl.throttle * (this.isAirborne ? 1300 : 380);
     this.rpm += (targetRpm - this.rpm) * Math.min(1, dt * 13);
 
     if (engineLvl >= 2) {
-      if (ctrl.throttle > 0.5 && absFwd > 6 && !ctrl.handbrake) {
+      if (ctrl.throttle > 0.5 && (absFwd > 5 || avgSlip > 0.45) && !ctrl.handbrake) {
         const boostRate = 0.55 + engineLvl * 0.18;
         this.turboBoost = Math.min(1, this.turboBoost + dt * boostRate);
       } else {
-        if (this.turboBoost > 0.52 && this.flutterCooldown <= 0 && absFwd > 8) {
+        if (this.turboBoost > 0.52 && this.flutterCooldown <= 0 && absFwd > 7) {
           this.justTriggeredFlutter = true;
           this.flutterCooldown = 0.65;
           if (engineLvl >= 3) this.backfireTimer = 0.095;
@@ -329,81 +433,89 @@ export class VehiclePhysics {
       this.turboBoost = 0;
     }
 
-    this.isBoosting = ctrl.nitro && this.nitroCharge > 0.03 && ctrl.throttle > 0.1;
+    this.isBoosting = ctrl.nitro && this.nitroCharge > 0.03 && ctrl.throttle > 0.1 && !this.lowGear;
     if (this.isBoosting) {
-      this.nitroCharge = Math.max(0, this.nitroCharge - dt * 0.27);
-    } else if (absFwd > 10) {
-      this.nitroCharge = Math.min(1, this.nitroCharge + dt * 0.02);
+      this.nitroCharge = Math.max(0, this.nitroCharge - dt * 0.26);
+    } else if (absFwd > 8) {
+      this.nitroCharge = Math.min(1, this.nitroCharge + dt * 0.022);
     }
 
-    // Природне обмеження максималки на глибокому піску й у болоті (якщо авто не в польоті й не Ралі / 4x4!)
-    let biomeTopCapMult = 1.0;
-    if (!this.isAirborne) {
+    // ПОЗДОВЖНЯ ТЯГА ПРОТИ ОПОРУ СНІГУ, БОЛОТА ТА ТЕРТЯ ДНИЩА!
+    let biomeSpeedCapMult = 1.0;
+    if (this.lowGear) {
+      biomeSpeedCapMult = lowGearCapMs / Math.max(10, topMaxMs);
+    } else if (!this.isAirborne) {
       if (mudWheels >= 2) {
-        // Сламнутий стріт = ~52% швидкості в болоті; Ралі +7 см / Baja 4x4 = до 92%!
-        biomeTopCapMult = Math.min(0.93, 0.36 + offroadFactor * 0.46);
-      } else if (sandWheels >= 2) {
-        biomeTopCapMult = Math.min(0.95, 0.48 + offroadFactor * 0.38);
-      } else if (dirtWheels >= 2) {
-        biomeTopCapMult = Math.min(1.0, 0.76 + offroadFactor * 0.22);
-      } else if (grassWheels >= 2) {
-        biomeTopCapMult = Math.min(1.0, 0.84 + offroadFactor * 0.16);
+        biomeSpeedCapMult = Math.min(0.86, 0.22 + offroadCapability * 0.36);
+      } else if (snowWheels >= 2) {
+        biomeSpeedCapMult = Math.min(0.92, 0.38 + offroadCapability * 0.34);
       }
     }
 
-    const maxSpeedMs = (this.isBoosting ? topMaxMs * 1.22 : topMaxMs) * biomeTopCapMult;
-    const tractionGrip = this.isAirborne
-      ? 0.08
-      : (frontGripSum * 0.35 + rearGripSum * 0.65) * (1 - this.hydroplaneLevel * 0.44);
-    let longAccel = 0;
+    const maxSpeedMs = (this.isBoosting ? topMaxMs * 1.20 : topMaxMs) * biomeSpeedCapMult;
+    const driveGrip = this.isAirborne
+      ? 0.06
+      : isAwdCar || this.diffLock
+        ? frontGripSum * 0.48 + rearGripSum * 0.52
+        : frontGripSum * 0.20 + rearGripSum * 0.80;
 
+    let longAccel = 0;
     if (!this.isAirborne) {
       if (ctrl.throttle > 0) {
-        if (vForward >= -0.4) {
-          const speedRatio = Math.max(0, Math.min(1.2, vForward / Math.max(4, maxSpeedMs)));
-          const torqueFactor = Math.max(0.04, 1.0 - Math.pow(Math.min(1, speedRatio), 1.65) * 0.88);
+        if (vForward >= -0.5) {
+          const speedRatio = Math.max(0, Math.min(1.2, vForward / Math.max(3.2, maxSpeedMs)));
+          const torqueFactor = Math.max(0.06, 1.0 - Math.pow(Math.min(1, speedRatio), 1.65) * 0.88);
+          const lowGearTorque = this.lowGear ? 1.58 : 1.0;
           const turboKick = 1.0 + this.turboBoost * (engineLvl - 1) * 0.05;
-          const boostBonus = this.isBoosting ? 7.2 : 0;
+          const boostBonus = this.isBoosting ? 7.0 : 0;
           longAccel +=
-            (spec.baseAccel * engineTorqueMult * turboKick * torqueFactor * Math.min(1.15, tractionGrip) + boostBonus) *
+            (spec.baseAccel * engineTorqueMult * lowGearTorque * turboKick * torqueFactor * Math.min(1.22, driveGrip) +
+              boostBonus) *
             ctrl.throttle;
         } else {
-          longAccel += 19.0 * ctrl.throttle;
+          longAccel += 18.0 * ctrl.throttle;
         }
       }
 
       if (ctrl.brake > 0) {
-        if (vForward > 0.9) {
-          longAccel -= 19.5 * Math.min(1.12, frontGripSum) * (1 - this.hydroplaneLevel * 0.48) * ctrl.brake;
+        if (vForward > 0.7) {
+          longAccel -= 19.0 * Math.min(1.12, frontGripSum) * ctrl.brake;
         } else {
-          const revCap = 9.0;
+          const revCap = this.lowGear ? 5.5 : 9.2;
           if (vForward > -revCap) {
-            longAccel -= 7.2 * ctrl.brake;
+            const revTorque = (this.lowGear ? 9.5 : 7.4) * Math.min(1.15, driveGrip + 0.18);
+            longAccel -= revTorque * ctrl.brake;
           }
         }
       }
 
-      if (ctrl.handbrake && Math.abs(vForward) > 0.6) {
+      if (ctrl.handbrake && Math.abs(vForward) > 0.5) {
         longAccel -= Math.sign(vForward) * 6.8 * rearGripSum;
       }
     }
 
-    // Опір кочення в залежності від біома (болото й пісок відчутно в'язкі для низької підвіски!)
-    const mudDrag = !this.isAirborne && mudWheels > 0 ? (mudWheels * 0.25) * 7.8 * Math.max(0.14, 1.38 - offroadFactor * 0.94) : 0;
-    const sandDrag = !this.isAirborne && sandWheels > 0 ? (sandWheels * 0.25) * 5.2 * Math.max(0.18, 1.32 - offroadFactor * 0.86) : 0;
-    const grassDirtDrag =
-      !this.isAirborne && (grassWheels > 0 || dirtWheels > 0)
-        ? ((grassWheels * 0.6 + dirtWheels * 0.9) * 0.25) * 1.45 * Math.max(0.22, 1.22 - offroadFactor * 0.72)
-        : 0;
+    // Сумарний опір: вдавлювання колії 4 колесами + в'язке тертя днища об гребінь болота/снігу!
+    const totalBulldozeDrag = (leftBulldoze + rightBulldoze) * 0.24;
+    const bellyViscousDrag = this.bellyScrape * (this.lowGear ? 2.6 : 4.8) * (0.35 + Math.min(1.2, Math.abs(vForward) * 0.25));
+    const waterDrag = waterSubmersion * 1.6;
 
-    const rollingDrag = this.isAirborne
-      ? 0.12
-      : 0.68 + mudDrag + sandDrag + grassDirtDrag + (puddleSubmersion > 0.3 && !weather.isIceMode ? 1.2 * (1.2 - offroadFactor * 0.5) : 0);
-    const aeroDrag = 0.0050 * vForward * Math.abs(vForward);
+    const rollingDrag = this.isAirborne ? 0.12 : 0.62 + totalBulldozeDrag + bellyViscousDrag + waterDrag;
+    const aeroDrag = 0.005 * vForward * Math.abs(vForward);
 
-    vForward += (longAccel - Math.sign(vForward) * rollingDrag - aeroDrag) * dt;
-    if (!this.isAirborne && ctrl.throttle === 0 && ctrl.brake === 0 && Math.abs(vForward) < 0.14) {
+    const netDrag = Math.sign(vForward) * rollingDrag + aeroDrag;
+    if (!this.isAirborne && ctrl.throttle === 0 && ctrl.brake === 0 && Math.abs(vForward) < rollingDrag * dt * 1.15) {
       vForward = 0;
+    } else {
+      vForward += (longAccel - netDrag) * dt;
+    }
+
+    // Захист від «мертвого зависання»: на пониженій + блокуванні диференціала авто повільно вигрібає навіть із глибокої ями!
+    if (!this.isAirborne && (ctrl.throttle > 0.4 || ctrl.brake > 0.4) && Math.abs(vForward) < 0.85) {
+      const crawlSign = ctrl.throttle >= ctrl.brake ? 1 : -1;
+      const crawlMin = this.lowGear || this.diffLock ? 2.15 : tireMudBite > 1.0 ? 1.25 : 0.55;
+      if (Math.abs(vForward) < crawlMin) {
+        vForward += (crawlSign * crawlMin - vForward) * Math.min(1, dt * 3.5);
+      }
     }
 
     const realLongG = (vForward - this.prevForwardSpeed) / Math.max(dt, 0.001);
@@ -412,39 +524,43 @@ export class VehiclePhysics {
     const frontLoad = 1.0 + weightShiftForward;
     const rearLoad = 1.0 - weightShiftForward;
 
+    // КЕРОВАНІСТЬ + ТЯГНУЧИЙ МОМЕНТ НЕРІВНОЇ КОЛІЇ (асиметрія лівого і правого бортів!)
     const speedSteerLimit = 1.0 / (1.0 + Math.abs(vForward) * 0.028);
-    const maxSteerRad = 0.58 * (0.44 + 0.56 * speedSteerLimit);
+    // Із заблокованим диференціалом на сухому асфальті радіус розвороту трохи більший (реалізм!)
+    const diffSteerMult = this.diffLock && mudWheels === 0 && snowWheels === 0 ? 0.84 : 1.0;
+    const maxSteerRad = 0.58 * (0.44 + 0.56 * speedSteerLimit) * diffSteerMult;
     const targetSteer = ctrl.steer * maxSteerRad;
-    this.steerAngle += (targetSteer - this.steerAngle) * Math.min(1, dt * 12.5);
+    // У глибокому болоті кермо крутиться трохи в'язкіше
+    const steerSpeed = 12.5 * (1.0 - Math.min(0.45, this.avgSinkDepth * 1.6));
+    this.steerAngle += (targetSteer - this.steerAngle) * Math.min(1, dt * steerSpeed);
 
-    const hydroSteerPenalty = weather.isIceMode
-      ? 1.0 - this.hydroplaneLevel * 0.45
-      : 1.0 - this.hydroplaneLevel * 0.62;
+    if (!this.isAirborne && Math.abs(vForward) > 1.2) {
+      const rutYawPull = ((leftBulldoze - rightBulldoze) * 0.045 * Math.sign(vForward)) / (spec.massKg / 1280);
+      this.yawRate += Math.max(-0.85, Math.min(0.85, rutYawPull)) * dt;
+    }
 
-    const moveFactor = Math.min(1, Math.abs(vForward) / 2.6);
+    const moveFactor = Math.min(1, Math.abs(vForward) / 2.2);
     const reverseSign = vForward >= -0.2 ? 1 : -1;
     const airSteerScale = this.isAirborne ? 0.18 : 1.0;
 
     const baseTurnRate =
       (-this.steerAngle * spec.turnAgility * susp.tarmacBonus * moveFactor * reverseSign * airSteerScale) *
-      Math.min(1.25, frontGripSum * frontLoad) *
-      hydroSteerPenalty;
+      Math.min(1.25, frontGripSum * frontLoad);
 
     let driftYawBoost = 0;
+    const absSlipAngle = Math.atan2(Math.abs(vLateral), Math.max(1.6, Math.abs(vForward)));
+    this.driftAngleDeg = (absSlipAngle * 180) / Math.PI;
+
     if (!this.isAirborne) {
-      if (ctrl.handbrake && Math.abs(vForward) > 4.5 && Math.abs(ctrl.steer) > 0.05) {
-        driftYawBoost = -ctrl.steer * 1.28 * spec.driftStability * reverseSign;
-      } else if (ctrl.throttle > 0.5 && this.driftAngleDeg > 11 && Math.abs(ctrl.steer) > 0.05 && vForward > 5.5) {
-        driftYawBoost = -ctrl.steer * 0.48 * spec.driftStability;
+      if (ctrl.handbrake && Math.abs(vForward) > 4.0 && Math.abs(ctrl.steer) > 0.05) {
+        driftYawBoost = -ctrl.steer * 1.25 * spec.driftStability * reverseSign;
+      } else if (ctrl.throttle > 0.5 && this.driftAngleDeg > 11 && Math.abs(ctrl.steer) > 0.05 && vForward > 4.5) {
+        driftYawBoost = -ctrl.steer * 0.46 * spec.driftStability;
       }
     }
 
     const targetYawRate = baseTurnRate + driftYawBoost;
-    const yawResponsiveness = this.isAirborne
-      ? 2.2
-      : ctrl.handbrake
-        ? 7.4
-        : 10.2 * Math.max(0.35, frontGripSum * hydroSteerPenalty);
+    const yawResponsiveness = this.isAirborne ? 2.2 : ctrl.handbrake ? 7.4 : 9.8 * Math.max(0.35, frontGripSum);
     this.yawRate += (targetYawRate - this.yawRate) * Math.min(1, dt * yawResponsiveness);
     if (Math.abs(ctrl.steer) < 0.05 && !ctrl.handbrake) {
       this.yawRate *= Math.max(0, 1 - dt * (this.isAirborne ? 1.8 : 6.0));
@@ -461,17 +577,18 @@ export class VehiclePhysics {
 
     const prevWorldVx = fwdX * vForward + rightX * vLateral;
     const prevWorldVz = fwdZ * vForward + rightZ * vLateral;
-    let newVForward = prevWorldVx * nFwdX + prevWorldVz * nFwdZ;
+    const newVForward = prevWorldVx * nFwdX + prevWorldVz * nFwdZ;
     let newVLateral = prevWorldVx * nRightX + prevWorldVz * nRightZ;
 
     if (!this.isAirborne) {
-      let lateralBite = (frontGripSum * frontLoad * 0.45 + rearGripSum * rearLoad * 0.55) * 19.0;
+      // Бічні стінки прорізаної колії трохи утримують машину всередині жолоба, але у заносі зад зносить м'яко!
+      const rutWallHold = 1.0 + this.avgSinkDepth * 1.4;
+      let lateralBite = (frontGripSum * frontLoad * 0.46 + rearGripSum * rearLoad * 0.54) * 18.5 * rutWallHold;
       if (ctrl.handbrake) {
-        lateralBite *= 0.27;
+        lateralBite *= 0.28;
       } else if (this.driftAngleDeg > 13 && ctrl.throttle > 0.4) {
-        lateralBite *= spec.id === 's15' ? 0.52 : spec.id === 'charger' ? 0.56 : 0.64;
+        lateralBite *= spec.id === 's15' ? 0.54 : spec.id === 'charger' ? 0.58 : 0.65;
       }
-      lateralBite *= 1.0 - this.hydroplaneLevel * 0.68;
 
       const maxLatCorrection = lateralBite * dt;
       if (Math.abs(newVLateral) <= maxLatCorrection) {
@@ -487,113 +604,131 @@ export class VehiclePhysics {
     this.x += this.vx * dt;
     this.z += this.vz * dt;
 
-    // 3D-ТРАМПЛІНИ ТА ПОЛІТ У ПОВІТРІ!
-    let rampHeightUnderCar = 0;
-    let rampSlopePitch = 0;
-    for (let ri = 0; ri < layout.ramps.length; ri++) {
-      const r = layout.ramps[ri];
-      const rSin = Math.sin(r.yaw);
-      const rCos = Math.cos(r.yaw);
-      const rFwdX = -rSin;
-      const rFwdZ = -rCos;
-      const rRightX = rCos;
-      const rRightZ = -rSin;
+    // 3D ВИСОТА КУЗОВА НА ДЕФОРМОВАНОМУ РЕЛЬЄФІ + ВІДТИСК КОЛІЇ!
+    let groundHeightUnderCar = 0;
+    let terrainSlopePitch = 0;
+    let terrainSlopeRoll = 0;
 
-      const dx = this.x - r.x;
-      const dz = this.z - r.z;
-      const along = dx * rFwdX + dz * rFwdZ;
-      const across = dx * rRightX + dz * rRightZ;
+    if (terrain) {
+      const fl = terrain.sampleAt(this.x - nRightX * halfTrack + nFwdX * halfWb, this.z - nRightZ * halfTrack + nFwdZ * halfWb);
+      const fr = terrain.sampleAt(this.x + nRightX * halfTrack + nFwdX * halfWb, this.z + nRightZ * halfTrack + nFwdZ * halfWb);
+      const rl = terrain.sampleAt(this.x - nRightX * halfTrack - nFwdX * halfWb, this.z - nRightZ * halfTrack - nFwdZ * halfWb);
+      const rr = terrain.sampleAt(this.x + nRightX * halfTrack - nFwdX * halfWb, this.z + nRightZ * halfTrack - nFwdZ * halfWb);
 
-      if (Math.abs(across) <= r.width * 0.52 && Math.abs(along) <= r.length * 0.52) {
-        if (r.id === 'golf_pond_bridge_jump') {
-          // Двосторонній арковий міст-трамплін через ставок гольф-клубу!
-          const u = Math.max(0, Math.min(1, (along + r.length * 0.5) / r.length));
-          const h = Math.sin(u * Math.PI) * r.height;
-          if (h > rampHeightUnderCar) {
-            rampHeightUnderCar = h;
-            const vAlong = this.vx * rFwdX + this.vz * rFwdZ;
-            const dhDu = Math.cos(u * Math.PI) * Math.PI * (r.height / r.length);
-            if (this.y <= h + 0.14 && Math.abs(vAlong) > 4.0) {
-              const launchVy = vAlong * dhDu * 1.15;
-              if (launchVy > this.vy) this.vy = launchVy;
-            }
-            rampSlopePitch = -dhDu * Math.sign(vAlong || 1) * 0.7;
-          }
-        } else {
-          // Класичний клиноподібний трамплін
-          const u = Math.max(0, Math.min(1, (along + r.length * 0.5) / r.length));
-          const h = u * r.height;
-          if (h > rampHeightUnderCar) {
-            rampHeightUnderCar = h;
-            const vAlong = this.vx * rFwdX + this.vz * rFwdZ;
-            if (vAlong > 3.5 && this.y <= h + 0.15) {
-              const slope = r.height / r.length;
-              this.vy = Math.max(this.vy, vAlong * slope * 1.24);
-              rampSlopePitch = -Math.atan2(r.height, r.length) * 0.85;
-            }
-          }
-        }
+      const hFL = fl.worldHeight - this.wheels[0].sinkDepth * 0.52;
+      const hFR = fr.worldHeight - this.wheels[1].sinkDepth * 0.52;
+      const hRL = rl.worldHeight - this.wheels[2].sinkDepth * 0.52;
+      const hRR = rr.worldHeight - this.wheels[3].sinkDepth * 0.52;
+
+      groundHeightUnderCar = (hFL + hFR + hRL + hRR) * 0.25;
+      const frontAvg = (hFL + hFR) * 0.5;
+      const rearAvg = (hRL + hRR) * 0.5;
+      const leftAvg = (hFL + hRL) * 0.5;
+      const rightAvg = (hFR + hRR) * 0.5;
+
+      terrainSlopePitch = Math.atan2(frontAvg - rearAvg, halfWb * 2.0);
+      terrainSlopeRoll = Math.atan2(leftAvg - rightAvg, halfTrack * 2.0);
+
+      // Індивідуальний хід кожного колеса по купинах!
+      const cornerHeights = [hFL, hFR, hRL, hRR];
+      for (let i = 0; i < 4; i++) {
+        const targetOff = Math.max(-0.075, Math.min(0.075, cornerHeights[i] - groundHeightUnderCar));
+        this.wheels[i].suspOffset += (targetOff - this.wheels[i].suspOffset) * Math.min(1, dt * 16);
       }
     }
 
-    if (this.y > rampHeightUnderCar + 0.03 || this.vy > 0.35) {
+    if (this.y > groundHeightUnderCar + 0.04 || this.vy > 0.45) {
       this.vy -= 20.5 * dt;
       this.y += this.vy * dt;
-      if (this.y > rampHeightUnderCar + 0.06) {
+      if (this.y > groundHeightUnderCar + 0.07) {
         this.isAirborne = true;
         this.airTime += dt;
       } else {
-        this.y = rampHeightUnderCar;
+        this.y = groundHeightUnderCar;
         if (this.isAirborne && this.airTime > 0.18) {
           this.justLanded = true;
-          this.heaveVel = -Math.min(3.4, Math.abs(this.vy) * 0.32);
-          this.currentCombo += Math.round(95 + this.airTime * 210);
-          this.comboMultiplier = Math.min(5.0, this.comboMultiplier + 0.35);
-          this.comboBankTimer = 2.4;
+          this.heaveVel = -Math.min(3.0, Math.abs(this.vy) * 0.30);
         }
         this.vy = 0;
         this.isAirborne = false;
         this.airTime = 0;
       }
     } else {
-      this.y = rampHeightUnderCar;
+      this.y += (groundHeightUnderCar - this.y) * Math.min(1, dt * 22);
       this.vy = 0;
       this.isAirborne = false;
       this.airTime = 0;
     }
+    this.airClearance = Math.max(0, this.y - groundHeightUnderCar);
 
-    this.resolveWorldCollisions(layout);
+    this.resolveWorldCollisions(layout, terrain);
 
     const curLatG = (newVLateral - this.prevLateralSpeed) / Math.max(dt, 0.001);
     this.prevLateralSpeed = newVLateral;
 
-    this.isDrifting = !this.isAirborne && Math.abs(newVLateral) > 2.6 && Math.abs(newVForward) > 4.6;
+    this.isDrifting = !this.isAirborne && Math.abs(newVLateral) > 2.4 && Math.abs(newVForward) > 4.2;
 
+    // ОБЕРТАННЯ КОЛІС, ПРОБУКСОВКА ТА ЖИВЕ ПРОДАВЛЮВАННЯ 3D-КОЛІЇ!
     for (let i = 0; i < 4; i++) {
+      const w = this.wheels[i];
       const isRear = i >= 2;
-      let slip = this.isAirborne ? 0 : Math.min(1.4, Math.abs(newVLateral) / 8.0);
-      if (!this.isAirborne && isRear && ctrl.handbrake && speed > 3.5) slip = Math.max(slip, 1.0);
-      if (!this.isAirborne && isRear && ctrl.throttle > 0.7 && (mudWheels > 0 || sandWheels > 0)) {
-        slip = Math.max(slip, 0.72);
-      }
-      if (!this.isAirborne && isRear && ctrl.throttle > 0.8 && absFwd < 6.5) {
-        slip = Math.max(slip, 0.55 * engineTorqueMult * 0.8);
-      }
-      this.wheels[i].slipRatio = slip;
+      const isDriven = isAwdCar || this.diffLock || isRear;
 
-      const inWater = !this.isAirborne && this.wheels[i].surface === 'puddle' && !weather.isIceMode;
-      this.wheels[i].waterSpray = inWater ? Math.min(1, (speed / 15) * this.wheels[i].puddleDepth * 1.35) : 0;
+      let slip = this.isAirborne ? 0 : Math.min(1.4, Math.abs(newVLateral) / 7.5);
+      if (!this.isAirborne && isRear && ctrl.handbrake && speed > 2.5) {
+        slip = Math.max(slip, 1.0);
+      }
+
+      // Коли машина гребе в снігу або болоті — ведучі колеса крутяться значно швидше за рух кузова!
+      let spinLinearSpeed = newVForward;
+      if (!this.isAirborne && isDriven && (ctrl.throttle > 0.15 || ctrl.brake > 0.15)) {
+        const pedal = ctrl.throttle > 0.15 ? ctrl.throttle : -ctrl.brake * 0.7;
+        const softFactor = w.surface === 'swamp_mud' ? 1.35 : w.surface === 'snow_verge' ? 0.95 : 0.18;
+        const bogResistance = softFactor * (1.25 - Math.min(0.85, tireMudBite * 0.48)) + this.bellyScrape * 0.85;
+        const wheelOverSpeed = pedal * (this.lowGear ? 5.2 : 13.5) * Math.max(0, bogResistance);
+
+        if (Math.abs(newVForward + wheelOverSpeed) > Math.abs(newVForward) + 0.8) {
+          spinLinearSpeed = newVForward + wheelOverSpeed;
+          const spinSlip = Math.min(1.85, Math.abs(wheelOverSpeed) / 7.5);
+          slip = Math.max(slip, spinSlip);
+        }
+      }
+
+      if (isRear && ctrl.handbrake) {
+        spinLinearSpeed = 0;
+      }
+
+      w.slipRatio = slip;
+      w.wheelAngularVel = spinLinearSpeed / Math.max(0.18, wheelRadius);
+      w.waterSpray =
+        !this.isAirborne && w.puddleDepth > 0.15
+          ? Math.min(1, ((Math.abs(spinLinearSpeed) + speed) / 14.0) * w.puddleDepth * 1.25)
+          : 0;
+
+      // Відбиваємо реальну 3D-колію з боковими брустверами під кожним колесом!
+      if (terrain && !this.isAirborne && (speed > 0.12 || Math.abs(spinLinearSpeed) > 0.5)) {
+        terrain.stampWheelRut(
+          w.wx,
+          w.wz,
+          wheelHalfWidth,
+          w.sinkDepth,
+          w.slipRatio,
+          w.mudCoat,
+          w.snowCoat,
+          dt
+        );
+      }
     }
 
-    if (this.isAirborne && speed > 7) {
-      this.currentCombo += (55 + speed * 2.5) * dt;
-      this.comboBankTimer = 2.4;
-    } else if (this.isDrifting) {
-      const s15Bonus = spec.id === 's15' ? 1.25 : 1.0;
-      const driftRate = (Math.abs(newVLateral) * 22 + speed * 4.5) * weather.driftMultiplier * s15Bonus;
-      this.currentCombo += driftRate * dt;
-      this.comboMultiplier = Math.min(5.0, this.comboMultiplier + dt * 0.20 * weather.driftMultiplier);
-      this.nitroCharge = Math.min(1, this.nitroCharge + dt * 0.095);
+    if (terrain) {
+      terrain.commitFrameUpdates();
+    }
+
+    if (this.isDrifting || (mudWheels >= 2 && speed > 3.5)) {
+      const rate = this.isDrifting ? Math.abs(newVLateral) * 18 + speed * 4.0 : speed * 6.5;
+      this.currentCombo += rate * dt;
+      this.comboMultiplier = Math.min(5.0, this.comboMultiplier + dt * 0.18);
+      this.nitroCharge = Math.min(1, this.nitroCharge + dt * 0.08);
       this.comboBankTimer = 2.2;
     } else if (this.currentCombo > 0) {
       this.comboBankTimer -= dt;
@@ -604,16 +739,20 @@ export class VehiclePhysics {
       }
     }
 
+    // Мікровібрація кузова, коли протектор риє грудки мерзлої землі чи болота!
+    if (!this.isAirborne && (this.avgSinkDepth > 0.06 || this.bellyScrape > 0.1) && (speed > 1.2 || avgSlip > 0.45)) {
+      const churnJitter = (Math.random() - 0.5) * 0.28 * (this.avgSinkDepth * 3.5 + avgSlip * 0.3);
+      this.heaveVel += churnJitter;
+    }
+
     const rollScale = 1.0 / susp.rollStiffness;
-    const targetRoll = this.isAirborne
-      ? this.bodyRoll * 0.96
-      : Math.max(-0.11, Math.min(0.11, (-newVLateral * 0.010 - curLatG * 0.0014) * rollScale));
-    const airPitch = this.isAirborne ? Math.max(-0.24, Math.min(0.24, -this.vy * 0.022)) : rampSlopePitch;
+    const dynRoll = Math.max(-0.11, Math.min(0.11, (-newVLateral * 0.010 - curLatG * 0.0014) * rollScale));
+    const dynPitch = Math.max(-0.075, Math.min(0.075, realLongG * 0.0028 * rollScale));
+
+    const targetRoll = this.isAirborne ? this.bodyRoll * 0.96 : terrainSlopeRoll * 0.85 + dynRoll;
     const targetPitch = this.isAirborne
-      ? airPitch
-      : rampSlopePitch !== 0
-        ? rampSlopePitch
-        : Math.max(-0.075, Math.min(0.075, realLongG * 0.0028 * rollScale));
+      ? Math.max(-0.24, Math.min(0.24, -this.vy * 0.022))
+      : -terrainSlopePitch * 0.85 + dynPitch;
 
     this.bodyRoll += (targetRoll - this.bodyRoll) * Math.min(1, dt * 11);
     this.bodyPitch += (targetPitch - this.bodyPitch) * Math.min(1, dt * 11);
@@ -635,94 +774,12 @@ export class VehiclePhysics {
     }
   }
 
-  private resolveWorldCollisions(layout: CityDistrictLayout): void {
-    const carRadius = Math.max(1.25, this.spec.width * 0.64);
+  private resolveWorldCollisions(layout: CityDistrictLayout, terrain?: DeformableTerrainSystem): void {
+    const carRadius = Math.max(1.18, this.spec.width * 0.60);
     const armorRetain = Math.min(0.97, 0.90 + this.spec.ramPower * 0.035);
 
-    // 1. Орієнтовані будівлі (OBB колізія без застрягань!)
-    for (let i = 0; i < layout.buildings.length; i++) {
-      const b = layout.buildings[i];
-      const dx = this.x - b.cx;
-      const dz = this.z - b.cz;
-      const maxCheck = b.halfW + b.halfD + carRadius + 2;
-      if (Math.abs(dx) > maxCheck || Math.abs(dz) > maxCheck) continue;
-
-      const c = Math.cos(-b.yaw);
-      const s = Math.sin(-b.yaw);
-      const lx = dx * c + dz * s;
-      const lz = -dx * s + dz * c;
-
-      const clX = Math.max(-b.halfW, Math.min(lx, b.halfW));
-      const clZ = Math.max(-b.halfD, Math.min(lz, b.halfD));
-      const ldx = lx - clX;
-      const ldz = lz - clZ;
-      const distSq = ldx * ldx + ldz * ldz;
-
-      if (distSq < carRadius * carRadius) {
-        let lnx = 0;
-        let lnz = 1;
-        let penetration = 0;
-
-        if (distSq > 0.00001) {
-          const dist = Math.sqrt(distSq);
-          lnx = ldx / dist;
-          lnz = ldz / dist;
-          penetration = carRadius - dist;
-        } else {
-          // Якщо центр авто опинився глибше межі — виштовхуємо до найближчої грані
-          const penX = b.halfW - Math.abs(lx);
-          const penZ = b.halfD - Math.abs(lz);
-          if (penX < penZ) {
-            lnx = lx >= 0 ? 1 : -1;
-            lnz = 0;
-            penetration = penX + carRadius;
-          } else {
-            lnx = 0;
-            lnz = lz >= 0 ? 1 : -1;
-            penetration = penZ + carRadius;
-          }
-        }
-
-        const wc = Math.cos(b.yaw);
-        const ws = Math.sin(b.yaw);
-        const nx = lnx * wc + lnz * ws;
-        const nz = -lnx * ws + lnz * wc;
-        const hitX = b.cx + clX * wc + clZ * ws;
-        const hitZ = b.cz - clX * ws + clZ * wc;
-
-        this.x += nx * penetration;
-        this.z += nz * penetration;
-
-        const vn = this.vx * nx + this.vz * nz;
-        if (vn < 0) {
-          const impactSpeed = -vn;
-          this.vx -= nx * vn * 1.22;
-          this.vz -= nz * vn * 1.22;
-          this.vx *= armorRetain;
-          this.vz *= armorRetain;
-
-          const cross = nx * this.vz - nz * this.vx;
-          this.yawRate += Math.max(-2.8, Math.min(2.8, cross * 0.055));
-
-          if (impactSpeed > 8.0) {
-            this.currentCombo = 0;
-            this.comboMultiplier = 1.0;
-          }
-
-          this.collisionEvents.push({
-            wx: hitX,
-            wz: hitZ,
-            nx,
-            nz,
-            impactSpeed,
-            isScrape: impactSpeed < 5.5 && this.speedMs > 4.0,
-          });
-        }
-      }
-    }
-
-    // 2. Стовбури великих сосен та осінніх дерев (м'яке ковзне відштовхування!)
-    if (this.y < 1.8) {
+    // Стовбури засніжених ялин уздовж лісової дороги
+    if (this.airClearance < 1.8) {
       for (let i = 0; i < layout.trees.length; i++) {
         const tr = layout.trees[i];
         const dx = this.x - tr.x;
@@ -739,8 +796,8 @@ export class VehiclePhysics {
           const vn = this.vx * nx + this.vz * nz;
           if (vn < 0) {
             const impactSpeed = -vn;
-            this.vx -= nx * vn * 1.28;
-            this.vz -= nz * vn * 1.28;
+            this.vx -= nx * vn * 1.25;
+            this.vz -= nz * vn * 1.25;
             this.vx *= armorRetain;
             this.vz *= armorRetain;
             this.collisionEvents.push({
@@ -756,72 +813,17 @@ export class VehiclePhysics {
       }
     }
 
-    // 3. Припарковані авто
-    for (let i = 0; i < layout.parkedCars.length; i++) {
-      const pc = layout.parkedCars[i];
-      const dx = this.x - pc.x;
-      const dz = this.z - pc.z;
-      const minDist = carRadius + 1.35;
-      const distSq = dx * dx + dz * dz;
-      if (distSq < minDist * minDist) {
-        const dist = Math.sqrt(distSq) || 0.001;
-        const nx = dx / dist;
-        const nz = dz / dist;
-        this.x += nx * (minDist - dist);
-        this.z += nz * (minDist - dist);
-        const vn = this.vx * nx + this.vz * nz;
-        if (vn < 0) {
-          const impactSpeed = -vn;
-          const bounce = 1.38 / Math.max(0.85, this.spec.ramPower * 0.8);
-          this.vx -= nx * vn * bounce;
-          this.vz -= nz * vn * bounce;
-          this.collisionEvents.push({
-            wx: pc.x + nx * 1.2,
-            wz: pc.z + nz * 1.2,
-            nx,
-            nz,
-            impactSpeed,
-            isScrape: impactSpeed < 5.0,
-          });
-        }
-      }
-    }
-
-    // 4. Межа регіону
-    const bound = layout.halfExtent - carRadius - 2;
+    const halfExt = terrain ? terrain.halfExtent : layout.halfExtent;
+    const bound = halfExt - carRadius - 2.5;
     if (Math.abs(this.x) > bound) {
       const sign = Math.sign(this.x);
-      const impactSpeed = Math.abs(this.vx);
       this.x = sign * bound;
-      if (this.vx * sign > 0) {
-        this.vx *= -0.35;
-        this.vz *= armorRetain;
-        this.collisionEvents.push({
-          wx: sign * bound,
-          wz: this.z,
-          nx: -sign,
-          nz: 0,
-          impactSpeed,
-          isScrape: impactSpeed < 5.5 && this.speedMs > 4.0,
-        });
-      }
+      if (this.vx * sign > 0) this.vx *= -0.35;
     }
     if (Math.abs(this.z) > bound) {
       const sign = Math.sign(this.z);
-      const impactSpeed = Math.abs(this.vz);
       this.z = sign * bound;
-      if (this.vz * sign > 0) {
-        this.vz *= -0.35;
-        this.vx *= armorRetain;
-        this.collisionEvents.push({
-          wx: this.x,
-          wz: sign * bound,
-          nx: 0,
-          nz: -sign,
-          impactSpeed,
-          isScrape: impactSpeed < 5.5 && this.speedMs > 4.0,
-        });
-      }
+      if (this.vz * sign > 0) this.vz *= -0.35;
     }
   }
 }
