@@ -232,7 +232,95 @@ def build_wheel_group(name, x, y, z, radius, width, mat_tire, mat_rim, mat_hub, 
     return grp
 
 
-def assign_quadrant_vehicle_uvs(obj, x_max, y_min, y_max, z_min, z_max, top_nz_thresh=0.38):
+def cut_wheel_arches_and_liners(hull_objs, arch_specs, mat_under, parent):
+    """
+    Cuts TRUE 3D hollow automotive wheel-arch openings (flat-bottomed rounded-top arch profile)
+    out of hull_objs via Exact Boolean Difference, and places a solid dark inner fender-liner shell inside each arch!
+    arch_specs: list of (sx, wy, wz, arch_radius_y, arch_height_z, inner_abs_x)
+    """
+    for idx, (sx, wy, wz, ry, rz, inner_x) in enumerate(arch_specs):
+        # 1. Build smooth rounded-top + flared-bottom arch cutter prism from inner_x out to 1.30
+        bm = bmesh.new()
+        n_arc = 18
+        prof = [(-ry * 1.04, 0.02)]
+        for k in range(n_arc + 1):
+            ang = math.pi - (k / n_arc) * math.pi  # pi (front) -> 0 (rear)
+            py = math.cos(ang) * ry
+            pz = wz + math.sin(ang) * rz
+            prof.append((py, pz))
+        prof.append((ry * 1.04, 0.02))
+
+        x_in = sx * inner_x
+        x_out = sx * 1.32
+        v_in = [bm.verts.new((x_in, wy + py, pz)) for (py, pz) in prof]
+        v_out = [bm.verts.new((x_out, wy + py, pz)) for (py, pz) in prof]
+        if sx < 0:
+            v_in, v_out = v_out, v_in
+
+        m = len(prof)
+        for i in range(m):
+            ni = (i + 1) % m
+            bm.faces.new((v_in[i], v_in[ni], v_out[ni], v_out[i]))
+        bm.faces.new(list(reversed(v_in)))
+        bm.faces.new(v_out)
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+
+        c_mesh = bpy.data.meshes.new(f"cutter_{idx}_m")
+        bm.to_mesh(c_mesh)
+        bm.free()
+        cutter = bpy.data.objects.new(f"cutter_{idx}", c_mesh)
+        bpy.context.collection.objects.link(cutter)
+
+        for h_obj in hull_objs:
+            bmod = h_obj.modifiers.new(name=f"WheelCut_{idx}", type='BOOLEAN')
+            bmod.operation = 'DIFFERENCE'
+            bmod.solver = 'EXACT'
+            bmod.object = cutter
+            bpy.context.view_layer.objects.active = h_obj
+            h_obj.select_set(True)
+            bpy.ops.object.modifier_apply(modifier=bmod.name)
+            h_obj.select_set(False)
+
+        bpy.data.objects.remove(cutter, do_unlink=True)
+        bpy.data.meshes.remove(c_mesh)
+
+        # 2. Build solid dark inner wheel-well liner shell + backplate inside the cavity!
+        bm_l = bmesh.new()
+        liner_in = sx * (inner_x + 0.01)
+        liner_out = sx * (inner_x + 0.25)
+        l_prof = [(-ry * 0.99, 0.20)]
+        for k in range(n_arc + 1):
+            ang = math.pi - (k / n_arc) * math.pi
+            l_prof.append((math.cos(ang) * ry * 0.99, wz + math.sin(ang) * rz * 0.99))
+        l_prof.append((ry * 0.99, 0.20))
+
+        lv0 = [bm_l.verts.new((liner_in, wy + py, pz)) for (py, pz) in l_prof]
+        lv1 = [bm_l.verts.new((liner_out, wy + py, pz)) for (py, pz) in l_prof]
+        if sx < 0:
+            lv0, lv1 = lv1, lv0
+        lm = len(l_prof)
+        for i in range(lm - 1):
+            # Inner concave roof of liner + solid inner wall cap!
+            bm_l.faces.new((lv0[i + 1], lv0[i], lv1[i], lv1[i + 1]))
+        bm_l.faces.new(lv0 if sx > 0 else list(reversed(lv0)))
+        finalize_bmesh(f"arch_liner_{idx}", bm_l, mat_under, bevel=0.0, smooth=True, parent=parent)
+
+    # Split sharp boolean arch rim normals (> 38 deg) so body shading stays 100% smooth without pinching!
+    for h_obj in hull_objs:
+        mesh = h_obj.data
+        bm_s = bmesh.new()
+        bm_s.from_mesh(mesh)
+        sharp_edges = [
+            e for e in bm_s.edges
+            if len(e.link_faces) == 2 and e.link_faces[0].normal.angle(e.link_faces[1].normal, 0.0) > math.radians(38)
+        ]
+        if sharp_edges:
+            bmesh.ops.split_edges(bm_s, edges=sharp_edges)
+        bm_s.to_mesh(mesh)
+        bm_s.free()
+
+
+def assign_quadrant_vehicle_uvs(obj, x_max, y_min, y_max, z_min, z_max, top_nz_thresh=0.38, arch_specs=None):
     """
     Maps a single continuous manifold vehicle hull into 4 non-overlapping 2048x2048 quadrants:
       Q_TOP   (u: 0.03..0.47, v: 0.53..0.97) -> faces with n.z >= top_nz_thresh (hood, windshield, roof, rear glass, trunk!)
@@ -245,12 +333,25 @@ def assign_quadrant_vehicle_uvs(obj, x_max, y_min, y_max, z_min, z_max, top_nz_t
 
     for poly in mesh.polygons:
         n = poly.normal
-        # Check face center too so underbody goes cleanly to a dark corner
         c = poly.center
         if n.z < -0.55:
             for li in poly.loop_indices:
                 uv_layer.data[li].uv = (0.98, 0.02)
             continue
+
+        # Any inward-facing boolean wheel-arch cavity wall maps cleanly to dark undercoating (0.98, 0.02)!
+        if arch_specs:
+            in_arch = False
+            for (sx, wy, wz, ry, rz, _ix) in arch_specs:
+                if c.x * sx > 0.45 and abs(c.y - wy) < ry * 1.06 and c.z < wz + rz * 1.05:
+                    # Outer body skin has |n.x| > 0.72 pointing outward; arch cutout thickness wall points radial in (y, z) or inward!
+                    if n.x * sx < 0.55:
+                        in_arch = True
+                        break
+            if in_arch:
+                for li in poly.loop_indices:
+                    uv_layer.data[li].uv = (0.98, 0.02)
+                continue
 
         if n.z >= top_nz_thresh and abs(n.x) < 0.55 and c.z > (z_min + 0.32):
             for li in poly.loop_indices:
@@ -660,23 +761,32 @@ def build_sedan_90s():
         (2.37,  0.66, 0.72, 0.64, 0.28, 0.52, 0.78, 0.016),  # Gently curved rear bumper
     ]
     hull = build_seamless_hull_mesh("sedan_hull", stations, mat_car, bevel=0.010, parent=root)
-    assign_quadrant_vehicle_uvs(hull, x_max=0.93, y_min=-2.40, y_max=2.40, z_min=0.20, z_max=1.40, top_nz_thresh=0.38)
+
+    # Cut TRUE 3D hollow wheel arches (0.43m long x 0.40m tall around 0.33m tires -> 9cm suspension + 35-deg steer clearance!)
+    sedan_arches = [
+        (-1.0, -1.42, 0.34, 0.435, 0.395, 0.58),
+        ( 1.0, -1.42, 0.34, 0.435, 0.395, 0.58),
+        (-1.0,  1.44, 0.34, 0.415, 0.385, 0.58),
+        ( 1.0,  1.44, 0.34, 0.415, 0.385, 0.58),
+    ]
+    cut_wheel_arches_and_liners([hull], sedan_arches, mat_under, root)
+    assign_quadrant_vehicle_uvs(
+        hull, x_max=0.93, y_min=-2.40, y_max=2.40, z_min=0.20, z_max=1.40, top_nz_thresh=0.38, arch_specs=sedan_arches
+    )
 
     # Clean sculpted side mirrors (only 2 parts, neatly tucked onto the front door corners!)
     for sx in (-1.0, 1.0):
         add_box(f"mirror_arm_{sx}", (0.10, 0.07, 0.04), (sx * 0.84, -0.58, 0.89), mat_under, bevel=0.008, parent=root)
         add_box(f"mirror_cap_{sx}", (0.16, 0.10, 0.08), (sx * 0.92, -0.57, 0.90), mat_mirror, bevel=0.022, segs=3, parent=root)
 
-    # Deep dark chassis undertray & wheel-well shadow drums so wheels sit inside velvety dark arches!
-    add_box("chassis_shadow_core", (1.48, 3.85, 0.16), (0, 0.0, 0.24), mat_under, bevel=0.02, parent=root)
-    for (wx, wy) in [(-0.74, -1.42), (0.74, -1.42), (-0.74, 1.44), (0.74, 1.44)]:
-        add_cyl(f"well_{wx}_{wy}", 0.365, 0.365, 0.28, 20, (wx, wy, 0.34), mat_under, rot_xyz=(0, math.pi * 0.5, 0), bevel=0.0, parent=root)
+    # Central undertray between axles (narrowed to 1.12m so it never touches spinning/steering tires!)
+    add_box("chassis_shadow_core", (1.12, 3.60, 0.14), (0, 0.0, 0.25), mat_under, bevel=0.02, parent=root)
 
-    # 4 Separate Grounded Wheels (FL, FR, RL, RR)
-    build_wheel_group("wheel_fl", -0.81, -1.42, 0.33, 0.33, 0.22, mat_tire, mat_rim, mat_under, root)
-    build_wheel_group("wheel_fr",  0.81, -1.42, 0.33, 0.33, 0.22, mat_tire, mat_rim, mat_under, root)
-    build_wheel_group("wheel_rl", -0.81,  1.44, 0.33, 0.33, 0.22, mat_tire, mat_rim, mat_under, root)
-    build_wheel_group("wheel_rr",  0.81,  1.44, 0.33, 0.33, 0.22, mat_tire, mat_rim, mat_under, root)
+    # 4 Separate Grounded Wheels tucked cleanly inside the 3D hollow wheel arches (x = +-0.76, outer tire = +-0.865 < +-0.91 fender!)
+    build_wheel_group("wheel_fl", -0.76, -1.42, 0.33, 0.325, 0.21, mat_tire, mat_rim, mat_under, root)
+    build_wheel_group("wheel_fr",  0.76, -1.42, 0.33, 0.325, 0.21, mat_tire, mat_rim, mat_under, root)
+    build_wheel_group("wheel_rl", -0.76,  1.44, 0.33, 0.325, 0.21, mat_tire, mat_rim, mat_under, root)
+    build_wheel_group("wheel_rr",  0.76,  1.44, 0.33, 0.325, 0.21, mat_tire, mat_rim, mat_under, root)
 
     export_glb(os.path.join(OUT_DIR, "sedan_90s.glb"))
 
@@ -897,7 +1007,6 @@ def build_step_van():
         (-0.70, 0.93, 1.00, 0.86, 0.30, 1.35, 2.14, 0.030),  # Cab back joins cargo box
     ]
     cab = build_seamless_hull_mesh("van_cab", cab_stations, mat_van, bevel=0.012, parent=root)
-    assign_quadrant_vehicle_uvs(cab, x_max=1.06, y_min=-2.68, y_max=2.72, z_min=0.25, z_max=2.52, top_nz_thresh=0.40)
 
     # 2. Clean Beveled Box-Truck Cargo Body (y = -0.74 .. +2.68, width = 2.08m, height up to 2.48m)
     box_stations = [
@@ -906,21 +1015,29 @@ def build_step_van():
         (2.68,  1.01, 1.03, 1.01, 0.44, 1.45, 2.45, 0.015),
     ]
     cbox = build_seamless_hull_mesh("van_cargo", box_stations, mat_van, bevel=0.024, parent=root)
-    assign_quadrant_vehicle_uvs(cbox, x_max=1.06, y_min=-2.68, y_max=2.72, z_min=0.25, z_max=2.52, top_nz_thresh=0.65)
 
-    # Clean front & rear dark steel bumpers + side mirrors + deep dark undertray
+    # Cut TRUE 3D hollow wheel arches in both cab & cargo box!
+    van_arches = [
+        (-1.0, -1.68, 0.39, 0.48, 0.45, 0.64),
+        ( 1.0, -1.68, 0.39, 0.48, 0.45, 0.64),
+        (-1.0,  1.62, 0.39, 0.46, 0.44, 0.66),
+        ( 1.0,  1.62, 0.39, 0.46, 0.44, 0.66),
+    ]
+    cut_wheel_arches_and_liners([cab, cbox], van_arches, mat_under, root)
+    assign_quadrant_vehicle_uvs(cab, x_max=1.06, y_min=-2.68, y_max=2.72, z_min=0.25, z_max=2.52, top_nz_thresh=0.40, arch_specs=van_arches)
+    assign_quadrant_vehicle_uvs(cbox, x_max=1.06, y_min=-2.68, y_max=2.72, z_min=0.25, z_max=2.52, top_nz_thresh=0.65, arch_specs=van_arches)
+
+    # Clean front & rear dark steel bumpers + side mirrors + central undertray
     add_box("van_f_bumper", (1.92, 0.20, 0.16), (0, -2.64, 0.40), mat_under, bevel=0.03, segs=3, parent=root)
     add_box("van_r_bumper", (2.06, 0.22, 0.16), (0, 2.72, 0.44), mat_under, bevel=0.025, parent=root)
-    add_box("van_chassis_shadow", (1.68, 4.40, 0.20), (0, 0.10, 0.34), mat_under, bevel=0.02, parent=root)
+    add_box("van_chassis_shadow", (1.24, 4.10, 0.18), (0, 0.10, 0.35), mat_under, bevel=0.02, parent=root)
     for sx in (-1.0, 1.0):
         add_box(f"van_mirror_{sx}", (0.12, 0.07, 0.22), (sx * 1.06, -1.52, 1.66), mat_under, bevel=0.012, parent=root)
-        add_cyl(f"vwell_f_{sx}", 0.40, 0.40, 0.30, 20, (sx * 0.80, -1.68, 0.40), mat_under, rot_xyz=(0, math.pi * 0.5, 0), bevel=0.0, parent=root)
-        add_cyl(f"vwell_r_{sx}", 0.40, 0.40, 0.32, 20, (sx * 0.82,  1.62, 0.40), mat_under, rot_xyz=(0, math.pi * 0.5, 0), bevel=0.0, parent=root)
 
-    build_wheel_group("wheel_fl", -0.88, -1.68, 0.38, 0.38, 0.25, mat_tire, mat_rim, mat_under, root)
-    build_wheel_group("wheel_fr",  0.88, -1.68, 0.38, 0.38, 0.25, mat_tire, mat_rim, mat_under, root)
-    build_wheel_group("wheel_rl", -0.88,  1.62, 0.38, 0.38, 0.25, mat_tire, mat_rim, mat_under, root)
-    build_wheel_group("wheel_rr",  0.88,  1.62, 0.38, 0.38, 0.25, mat_tire, mat_rim, mat_under, root)
+    build_wheel_group("wheel_fl", -0.84, -1.68, 0.38, 0.375, 0.24, mat_tire, mat_rim, mat_under, root)
+    build_wheel_group("wheel_fr",  0.84, -1.68, 0.38, 0.375, 0.24, mat_tire, mat_rim, mat_under, root)
+    build_wheel_group("wheel_rl", -0.86,  1.62, 0.38, 0.375, 0.24, mat_tire, mat_rim, mat_under, root)
+    build_wheel_group("wheel_rr",  0.86,  1.62, 0.38, 0.375, 0.24, mat_tire, mat_rim, mat_under, root)
 
     export_glb(os.path.join(OUT_DIR, "step_van.glb"))
 

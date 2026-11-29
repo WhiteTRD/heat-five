@@ -71,7 +71,6 @@ const currentWeather = () => WEATHER_PRESETS[weatherIdx];
 const currentTires = () => TIRE_COMPOUNDS[tireIdx];
 
 const activeSkyColor = new THREE.Color(ART_STYLE_PRESETS[activeArtStyle].skyHex);
-const normalPassBgColor = new THREE.Color(0x8080ff);
 scene.background = activeSkyColor;
 
 const fog = new THREE.FogExp2(
@@ -94,11 +93,11 @@ const sunLight = new THREE.DirectionalLight(
 );
 sunLight.position.set(14, 32, -26);
 sunLight.castShadow = true;
-sunLight.shadow.mapSize.set(isMobileGPU ? 2048 : 4096, isMobileGPU ? 2048 : 4096);
-sunLight.shadow.camera.left = -24;
-sunLight.shadow.camera.right = 24;
-sunLight.shadow.camera.top = 24;
-sunLight.shadow.camera.bottom = -24;
+sunLight.shadow.mapSize.set(2048, 2048);
+sunLight.shadow.camera.left = -22;
+sunLight.shadow.camera.right = 22;
+sunLight.shadow.camera.top = 22;
+sunLight.shadow.camera.bottom = -22;
 sunLight.shadow.camera.near = 4;
 sunLight.shadow.camera.far = 84;
 sunLight.shadow.bias = -0.00025;
@@ -135,13 +134,6 @@ const hdrTarget = new THREE.WebGLRenderTarget(rtW, rtH, {
   format: THREE.RGBAFormat,
   samples: 0,
 });
-
-const normalTarget = new THREE.WebGLRenderTarget(rtW, rtH, {
-  type: THREE.UnsignedByteType,
-  format: THREE.RGBAFormat,
-  samples: 0,
-});
-const normalOverrideMat = new THREE.MeshNormalMaterial();
 
 const composer = new EffectComposer(renderer, hdrTarget);
 composer.renderTarget1.depthTexture = new THREE.DepthTexture(rtW, rtH, THREE.UnsignedIntType);
@@ -240,7 +232,6 @@ const syncViewportLayout = () => {
   const dpr = renderer.getPixelRatio();
   const nextRtW = Math.max(1, Math.floor(w * dpr));
   const nextRtH = Math.max(1, Math.floor(h * dpr));
-  normalTarget.setSize(nextRtW, nextRtH);
   if (composer.renderTarget1.depthTexture) {
     composer.renderTarget1.depthTexture.image.width = nextRtW;
     composer.renderTarget1.depthTexture.image.height = nextRtH;
@@ -425,36 +416,16 @@ window.addEventListener('orientationchange', handleScreenChange);
 window.visualViewport?.addEventListener('resize', handleScreenChange);
 
 const renderDioramaComposerFrame = () => {
-  const prevShadow = renderer.shadowMap.autoUpdate;
-  renderer.shadowMap.autoUpdate = false;
-  cameraRig.camera.layers.disable(1);
-  scene.overrideMaterial = normalOverrideMat;
-  scene.background = normalPassBgColor;
-  scene.fog = null;
-
-  renderer.setRenderTarget(normalTarget);
-  renderer.clear();
-  renderer.render(scene, cameraRig.camera);
-  renderer.setRenderTarget(null);
-
-  scene.overrideMaterial = null;
-  scene.background = activeSkyColor;
-  scene.fog = fog;
-  cameraRig.camera.layers.enable(1);
-  renderer.shadowMap.autoUpdate = prevShadow;
-
   styleGrade.setBuffersAndOptics(
     composer.readBuffer.depthTexture ?? null,
-    normalTarget.texture,
+    null,
     cameraRig.camera.near,
     cameraRig.camera.far
   );
   composer.render();
 };
 
-// 4. Fixed-Timestep цикл (120 Hz)
-const FIXED_DT = 1 / 120;
-let accumulator = 0;
+// 4. Ідеально синхронізований з VSync підкроковий цикл (0 пропусків кроків на 60/120Hz ProMotion — нуль мікро-фрізів!)
 let prevTime = performance.now();
 let elapsedTotal = 0;
 let hitStopCooldown = 0;
@@ -462,7 +433,7 @@ let hitStopCooldown = 0;
 function frame(now: number): void {
   requestAnimationFrame(frame);
 
-  const rawDt = Math.min(0.034, Math.max(0, (now - prevTime) / 1000));
+  const rawDt = Math.min(0.036, Math.max(0.001, (now - prevTime) / 1000));
   prevTime = now;
   styleGrade.setTime(elapsedTotal);
 
@@ -486,14 +457,14 @@ function frame(now: number): void {
     : input.poll(carPhysics.speedKmh, rawDt);
   touchOverlay.updateHudState(carPhysics, rawDt);
 
-  accumulator += rawDt;
+  const subSteps = Math.max(1, Math.min(4, Math.ceil(rawDt * 120)));
+  const subDt = rawDt / subSteps;
   let frameConeHits = 0;
-  let steps = 0;
 
-  while (accumulator >= FIXED_DT && steps < 4) {
-    if (!hud.isGarageOpen) {
-      carPhysics.step(FIXED_DT, ctrl, cityLayout, currentWeather(), currentTires(), cityRenderer.terrain);
-      propsPhysics.step(FIXED_DT, carPhysics);
+  if (!hud.isGarageOpen) {
+    for (let s = 0; s < subSteps; s++) {
+      carPhysics.step(subDt, ctrl, cityLayout, currentWeather(), currentTires(), cityRenderer.terrain);
+      propsPhysics.step(subDt, carPhysics);
       frameConeHits += propsPhysics.recentHits;
 
       if (carPhysics.justLanded) {
@@ -509,24 +480,20 @@ function frame(now: number): void {
           }
         }
       }
+      elapsedTotal += subDt;
     }
-
-    accumulator -= FIXED_DT;
-    elapsedTotal += FIXED_DT;
-    steps++;
-  }
-  if (steps === 4) {
-    accumulator = 0;
+  } else {
+    elapsedTotal += rawDt;
   }
 
-  // Тіньова фрустум-камера зимового сонця рухається за авто (крок квантизації 0.25 м, щоб тіні не мерехтіли!)
-  const snapX = Math.round(carPhysics.x * 4) * 0.25;
-  const snapZ = Math.round(carPhysics.z * 4) * 0.25;
+  // Тіньова фрустум-камера зимового сонця рухається за авто (крок 1.0 м = мінімум перерахунків матриці!)
+  const snapX = Math.round(carPhysics.x);
+  const snapZ = Math.round(carPhysics.z);
   sunLight.position.set(snapX + 14, 32, snapZ - 26);
   sunLight.target.position.set(snapX, 0, snapZ);
   sunLight.target.updateMatrixWorld();
 
-  cityRenderer.terrain.commitFrameUpdates();
+  cityRenderer.terrain.commitFrameUpdates(rawDt);
   const isBraking = ctrl.brake > 0.1 || ctrl.handbrake;
   cityRenderer.terrain.updateCarLightUniforms(
     carPhysics.x,

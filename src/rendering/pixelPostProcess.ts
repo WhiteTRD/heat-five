@@ -104,21 +104,18 @@ export function createStyleGradePass(_initialStyle: ArtStyleId = 'painterly_goua
             vec3 aoTint = mix(vec3(0.32, 0.48, 0.47), vec3(1.0), ao);
             col *= aoTint;
 
-            // 2. ЧИСТИЙ ЗОВНІШНІЙ СИЛУЕТНИЙ КОНТУР (ЛИШЕ на реальних перепадах глибини > 0.35 м, нуль сходинок на капоті!)
-            vec2 h = uTexel * 0.62;
+            // 2. ЧИСТИЙ ЗОВНІШНІЙ СИЛУЕТНИЙ КОНТУР (самокомпенсація нахилу площини з буфера глибини — 0 додаткових render-проходів!)
+            vec2 h = uTexel * 0.65;
             float dTL = readEyeDist(vUv + vec2(-h.x,  h.y));
             float dBR = readEyeDist(vUv + vec2( h.x, -h.y));
             float dTR = readEyeDist(vUv + vec2( h.x,  h.y));
             float dBL = readEyeDist(vUv + vec2(-h.x, -h.y));
 
-            float grazingScale = 0.65;
-            if (uHasNormal > 0.5) {
-              vec3 nC = readViewNormal(vUv);
-              grazingScale = clamp(abs(nC.z), 0.18, 1.0);
-            }
-
-            float worldJump = (abs(dTL - dBR) + abs(dTR - dBL)) * grazingScale;
-            float silEdge = smoothstep(0.36, 0.85, worldJump) * (1.0 - smoothstep(85.0, 155.0, centerDist));
+            // Друга похідна Лапласа глибини реагує ТІЛЬКИ на реальний край силуету, повністю ігноруючи рівний похилий асфальт і сніг!
+            float lapDiag1 = abs((dTL + dBR) - 2.0 * centerDist);
+            float lapDiag2 = abs((dTR + dBL) - 2.0 * centerDist);
+            float silJump = max(lapDiag1, lapDiag2);
+            float silEdge = smoothstep(0.32, 0.78, silJump) * (1.0 - smoothstep(85.0, 155.0, centerDist));
             vec3 inkLinear = vec3(0.006, 0.016, 0.020);
             col = mix(col, inkLinear, silEdge * 0.48);
 

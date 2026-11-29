@@ -40,8 +40,8 @@ export class DeformableTerrainSystem {
   public readonly halfExtent = 95;
   public readonly worldSpan = 190;
 
-  public readonly texRes = 768; // ~24.7 см фізичний крок у Float16
-  public readonly meshSegs = 360;
+  public readonly texRes = 512; // ~37 см фізичний крок у Float16 (2.1 МБ замість 4.7 МБ — нуль PCIe-фрізів!)
+  public readonly meshSegs = 280;
 
   public readonly loopCurve: THREE.CatmullRomCurve3;
   public readonly loopSamples: ForestLoopPoint[] = [];
@@ -72,11 +72,7 @@ export class DeformableTerrainSystem {
   private terrainGeo: THREE.PlaneGeometry;
   private terrainMesh: THREE.Mesh;
   private texDirty = false;
-  private meshDirty = false;
-  private dirtyMinGx = 9999;
-  private dirtyMaxGx = -1;
-  private dirtyMinGz = 9999;
-  private dirtyMaxGz = -1;
+  private uploadCooldown = 0;
 
   constructor() {
     const loopPts: [number, number][] = [
@@ -506,46 +502,18 @@ export class DeformableTerrainSystem {
 
     if (anyModified) {
       this.texDirty = true;
-      this.meshDirty = true;
-      this.dirtyMinGx = Math.min(this.dirtyMinGx, cx - radCells - 2);
-      this.dirtyMaxGx = Math.max(this.dirtyMaxGx, cx + radCells + 2);
-      this.dirtyMinGz = Math.min(this.dirtyMinGz, cz - radCells - 2);
-      this.dirtyMaxGz = Math.max(this.dirtyMaxGz, cz + radCells + 2);
     }
   }
 
-  public commitFrameUpdates(): void {
-    if (this.texDirty) {
+  public commitFrameUpdates(dt = 0.016): void {
+    if (this.uploadCooldown > 0) {
+      this.uploadCooldown -= dt;
+    }
+    if (this.texDirty && this.uploadCooldown <= 0) {
       this.stateTex.needsUpdate = true;
       this.texDirty = false;
+      this.uploadCooldown = 0.028; // Плавне оновлення текстури колії до 35 Гц без блокування 120 FPS рендеру!
     }
-    if (!this.meshDirty) return;
-    this.meshDirty = false;
-
-    const segs = this.meshSegs;
-    const vertsPerRow = segs + 1;
-    const scale = segs / this.texRes;
-
-    const vxMin = Math.max(0, Math.floor(this.dirtyMinGx * scale) - 1);
-    const vxMax = Math.min(segs, Math.ceil(this.dirtyMaxGx * scale) + 1);
-    const vzMin = Math.max(0, Math.floor(this.dirtyMinGz * scale) - 1);
-    const vzMax = Math.min(segs, Math.ceil(this.dirtyMaxGz * scale) + 1);
-
-    const posAttr = this.terrainGeo.getAttribute('position') as THREE.BufferAttribute;
-    for (let vz = vzMin; vz <= vzMax; vz++) {
-      const wz = (vz / segs - 0.5) * this.worldSpan;
-      for (let vx = vxMin; vx <= vxMax; vx++) {
-        const wx = (vx / segs - 0.5) * this.worldSpan;
-        const s = this.sampleAt(wx, wz);
-        posAttr.setY(vz * vertsPerRow + vx, s.worldHeight);
-      }
-    }
-    posAttr.needsUpdate = true;
-
-    this.dirtyMinGx = 9999;
-    this.dirtyMaxGx = -1;
-    this.dirtyMinGz = 9999;
-    this.dirtyMaxGz = -1;
   }
 
   private syncMeshVerticesFull(): void {
@@ -594,7 +562,23 @@ export class DeformableTerrainSystem {
         .replace(
           '#include <common>',
           `#include <common>
+          uniform sampler2D uTerrainState;
+          uniform sampler2D uRoadGeoTex;
+          uniform float uWorldSpan;
+          uniform float uHalfExtent;
           varying vec3 vWorldPos;`
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          // 100% GPU-вершинне зміщення колії та бордюрів (0 байт CPU->GPU VBO перезавантаження під час руху!)
+          vec2 vUvDisp = vec2(
+            (transformed.x + uHalfExtent) / uWorldSpan,
+            (transformed.z + uHalfExtent) / uWorldSpan
+          );
+          float gpuBaseH = texture2D(uRoadGeoTex, vUvDisp).r;
+          float gpuRutH  = texture2D(uTerrainState, vUvDisp).r;
+          transformed.y = gpuBaseH + gpuRutH;`
         )
         .replace(
           '#include <worldpos_vertex>',

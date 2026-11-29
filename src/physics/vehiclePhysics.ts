@@ -741,10 +741,6 @@ export class VehiclePhysics {
       }
     }
 
-    if (terrain) {
-      terrain.commitFrameUpdates();
-    }
-
     if (this.isDrifting || (mudWheels >= 2 && speed > 4.0)) {
       const rate = this.isDrifting ? Math.abs(newVLateral) * 18 + speed * 4.0 : speed * 6.0;
       this.currentCombo += rate * dt;
@@ -801,64 +797,77 @@ export class VehiclePhysics {
   }
 
   private resolveWorldCollisions(layout: CityDistrictLayout, terrain?: DeformableTerrainSystem): void {
-    const carRadius = Math.max(1.02, this.spec.width * 0.54);
+    const carRadius = Math.max(0.93, this.spec.width * 0.50);
+    const bumperOff = Math.max(1.25, this.spec.length * 0.5 - carRadius);
+    const fwdX = -Math.sin(this.yaw);
+    const fwdZ = -Math.cos(this.yaw);
 
-    // Пружно-ковзне зіткнення з будівлями діорами та припаркованими фургонами FERTALE (OBB vs Circle):
-    const resolveObb = (cx: number, cz: number, halfW: number, halfD: number, yaw: number, bounce = 0.22) => {
-      const dx = this.x - cx;
-      const dz = this.z - cz;
+    // 3-сферна капсула кузова (передній бампер, центр, задній бампер) проти OBB будівель та фургонів FERTALE:
+    const resolveObb = (cx: number, cz: number, halfW: number, halfD: number, yaw: number, bounce = 0.20) => {
       const c = Math.cos(-yaw);
       const s = Math.sin(-yaw);
-      const lx = dx * c - dz * s;
-      const lz = dx * s + dz * c;
+      const cInv = Math.cos(yaw);
+      const sInv = Math.sin(yaw);
 
-      const clampedX = Math.max(-halfW, Math.min(halfW, lx));
-      const clampedZ = Math.max(-halfD, Math.min(halfD, lz));
-      const penX = lx - clampedX;
-      const penZ = lz - clampedZ;
-      const distSq = penX * penX + penZ * penZ;
-      if (distSq < carRadius * carRadius) {
-        let lnx = 0;
-        let lnz = 0;
-        let pen = 0;
-        if (distSq > 1e-6) {
-          const d = Math.sqrt(distSq);
-          lnx = penX / d;
-          lnz = penZ / d;
-          pen = carRadius - d;
-        } else {
-          const px = halfW - Math.abs(lx);
-          const pz = halfD - Math.abs(lz);
-          if (px < pz) {
-            lnx = lx >= 0 ? 1 : -1;
-            pen = px + carRadius;
+      for (const along of [bumperOff, 0, -bumperOff]) {
+        const sx = this.x + fwdX * along;
+        const sz = this.z + fwdZ * along;
+        const dx = sx - cx;
+        const dz = sz - cz;
+        const lx = dx * c - dz * s;
+        const lz = dx * s + dz * c;
+
+        const clampedX = Math.max(-halfW, Math.min(halfW, lx));
+        const clampedZ = Math.max(-halfD, Math.min(halfD, lz));
+        const penX = lx - clampedX;
+        const penZ = lz - clampedZ;
+        const distSq = penX * penX + penZ * penZ;
+        if (distSq < carRadius * carRadius) {
+          let lnx = 0;
+          let lnz = 0;
+          let pen = 0;
+          if (distSq > 1e-6) {
+            const d = Math.sqrt(distSq);
+            lnx = penX / d;
+            lnz = penZ / d;
+            pen = carRadius - d;
           } else {
-            lnz = lz >= 0 ? 1 : -1;
-            pen = pz + carRadius;
+            const px = halfW - Math.abs(lx);
+            const pz = halfD - Math.abs(lz);
+            if (px < pz) {
+              lnx = lx >= 0 ? 1 : -1;
+              pen = px + carRadius;
+            } else {
+              lnz = lz >= 0 ? 1 : -1;
+              pen = pz + carRadius;
+            }
           }
-        }
-        const cInv = Math.cos(yaw);
-        const sInv = Math.sin(yaw);
-        const nx = lnx * cInv - lnz * sInv;
-        const nz = lnx * sInv + lnz * cInv;
+          const nx = lnx * cInv - lnz * sInv;
+          const nz = lnx * sInv + lnz * cInv;
 
-        this.x += nx * pen;
-        this.z += nz * pen;
-        const vn = this.vx * nx + this.vz * nz;
-        if (vn < 0) {
-          const impactSpeed = -vn;
-          this.vx -= nx * vn * (1.0 + bounce);
-          this.vz -= nz * vn * (1.0 + bounce);
-          this.vx *= 0.90;
-          this.vz *= 0.90;
-          this.collisionEvents.push({
-            wx: this.x - nx * carRadius,
-            wz: this.z - nz * carRadius,
-            nx,
-            nz,
-            impactSpeed,
-            isScrape: impactSpeed < 5.5,
-          });
+          this.x += nx * pen;
+          this.z += nz * pen;
+          const vn = this.vx * nx + this.vz * nz;
+          if (vn < 0) {
+            const impactSpeed = -vn;
+            this.vx -= nx * vn * (1.0 + bounce);
+            this.vz -= nz * vn * (1.0 + bounce);
+            this.vx *= 0.90;
+            this.vz *= 0.90;
+            // При косому торканні кутом бампера м'яко довертаємо ніс авто вздовж стіни!
+            if (along !== 0) {
+              const torqueCross = fwdX * along * nz - fwdZ * along * nx;
+              this.yawRate -= Math.max(-1.8, Math.min(1.8, torqueCross * impactSpeed * 0.08));
+            }
+            this.collisionEvents.push({
+              wx: sx - nx * carRadius,
+              wz: sz - nz * carRadius,
+              nx,
+              nz,
+              impactSpeed,
+              isScrape: impactSpeed < 5.5,
+            });
+          }
         }
       }
     };
