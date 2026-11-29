@@ -1,8 +1,7 @@
-import { SeededRNG } from '../core/rng';
-import { CityDistrictLayout } from '../world/cityLayout';
+import { CityDistrictLayout, DioramaPropKind } from '../world/cityLayout';
 import { VehiclePhysics } from './vehiclePhysics';
 
-export type StreetPropKind = 'cone' | 'barrier' | 'picket_fence';
+export type StreetPropKind = DioramaPropKind | 'cone' | 'barrier' | 'picket_fence';
 
 export interface StreetProp {
   kind: StreetPropKind;
@@ -37,61 +36,10 @@ export class PropsPhysicsSystem {
   public recentHits = 0;
   public dirtyMatrices = true;
 
-  constructor(layout: CityDistrictLayout, seed = 90210) {
-    const rng = new SeededRNG(seed);
-
-    // 1. Секції білого дерев'яного штакетника гольф-клубу (1:1 як на ілюстрації №1!)
-    for (const fs of layout.fenceSpawns) {
-      this.addProp('picket_fence', fs.x, fs.z, fs.yaw, 0.88);
+  constructor(layout: CityDistrictLayout, _seed = 90210) {
+    for (const dp of layout.dioramaProps) {
+      this.addProp(dp.kind, dp.x, dp.z, dp.yaw, dp.radius);
     }
-
-    // 2. Акуратні конуси біля в'їздів у містах та біля трамплінів (не захаращують стартовий S-вигин!)
-    for (let bi = 3; bi < layout.buildings.length; bi++) {
-      const b = layout.buildings[bi];
-      if (rng.next() > 0.55) continue;
-      const c = Math.cos(b.yaw);
-      const s = Math.sin(b.yaw);
-      const cornerLX = b.halfW + 1.4;
-      const cornerLZ = b.halfD + 1.4;
-      const baseX = b.cx + cornerLX * c + cornerLZ * s;
-      const baseZ = b.cz - cornerLX * s + cornerLZ * c;
-
-      for (let k = 0; k < 3; k++) {
-        this.addProp(
-          'cone',
-          baseX + (rng.next() - 0.5) * 1.6,
-          baseZ + (rng.next() - 0.5) * 1.6,
-          rng.range(0, 6.28),
-          0.34
-        );
-      }
-    }
-
-    // Конуси-орієнтири на підходах до трамплінів
-    for (const r of layout.ramps) {
-      const rSin = Math.sin(r.yaw);
-      const rCos = Math.cos(r.yaw);
-      const fwdX = -rSin;
-      const fwdZ = -rCos;
-      const rightX = rCos;
-      const rightZ = -rSin;
-      const entryX = r.x - fwdX * (r.length * 0.5 + 1.4);
-      const entryZ = r.z - fwdZ * (r.length * 0.5 + 1.4);
-
-      for (const side of [-1, 1]) {
-        this.addProp(
-          'cone',
-          entryX + rightX * side * (r.width * 0.5 + 0.55),
-          entryZ + rightZ * side * (r.width * 0.5 + 0.55),
-          r.yaw,
-          0.34
-        );
-      }
-    }
-
-    // Декілька пробивних бар'єрів біля міських зрізок
-    this.addProp('barrier', -77.5, -45.5, 0.78, 0.65);
-    this.addProp('barrier', -71.5, -39.5, 0.78, 0.65);
   }
 
   private addProp(kind: StreetPropKind, x: number, z: number, yaw: number, radius: number): void {

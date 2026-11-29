@@ -11,11 +11,10 @@ import { InputManager } from './core/input';
 import { PropsPhysicsSystem } from './physics/propsPhysics';
 import { VehiclePhysics } from './physics/vehiclePhysics';
 import { ART_STYLE_PRESETS, ArtStyleId } from './rendering/artStyles';
-import { buildProceduralNightEnvMap } from './rendering/asphaltShader';
 import { TactileCameraRig } from './rendering/cameraRig';
 import { HeroCarRenderer } from './rendering/carMesh';
 import { CityDistrictRenderer } from './rendering/cityRenderer';
-import { loadPhotogrammetryBundle } from './rendering/pbrAssets';
+import { buildDioramaWinterEnvMap, loadDioramaBundle } from './rendering/dioramaLoader';
 import { createStyleGradePass } from './rendering/pixelPostProcess';
 import { StyleLabStage } from './rendering/styleLabStage';
 import { GameHud } from './ui/hud';
@@ -46,8 +45,8 @@ function getEffectiveViewport(): { w: number; h: number } {
   return { w: rawW, h: rawH };
 }
 
-// 1. Рендерер Three.js із чесними косими тінями PCFSoftShadowMap 2048x2048 від фар SpotLight!
-const targetDpr = isMobileGPU ? Math.min(window.devicePixelRatio, 1.35) : Math.min(window.devicePixelRatio, 1.65);
+// 1. Рендерер Three.js із м'якими денними тінями діорами PCFSoftShadowMap 4096x4096 (~1.1 см точність!)
+const targetDpr = isMobileGPU ? Math.min(window.devicePixelRatio, 1.35) : Math.min(window.devicePixelRatio, 1.75);
 const renderer = new THREE.WebGLRenderer({
   antialias: false,
   powerPreference: 'high-performance',
@@ -63,7 +62,7 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 appEl.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.environment = buildProceduralNightEnvMap(renderer);
+scene.environment = buildDioramaWinterEnvMap(renderer);
 
 let weatherIdx = 0;
 let tireIdx = 0;
@@ -71,7 +70,10 @@ let tireIdx = 0;
 const currentWeather = () => WEATHER_PRESETS[weatherIdx];
 const currentTires = () => TIRE_COMPOUNDS[tireIdx];
 
-scene.background = new THREE.Color(ART_STYLE_PRESETS[activeArtStyle].skyHex);
+const activeSkyColor = new THREE.Color(ART_STYLE_PRESETS[activeArtStyle].skyHex);
+const normalPassBgColor = new THREE.Color(0x8080ff);
+scene.background = activeSkyColor;
+
 const fog = new THREE.FogExp2(
   ART_STYLE_PRESETS[activeArtStyle].fogHex,
   ART_STYLE_PRESETS[activeArtStyle].fogDensity
@@ -85,17 +87,27 @@ const hemiLight = new THREE.HemisphereLight(
 );
 scene.add(hemiLight);
 
-const moonLight = new THREE.DirectionalLight(
+// Головне зимове сонце зі сходу-півночі (+14, +32, -26): кидає чіткі діагональні тіні вліво-вниз 1:1 як на референсі!
+const sunLight = new THREE.DirectionalLight(
   ART_STYLE_PRESETS[activeArtStyle].keyLightHex,
   ART_STYLE_PRESETS[activeArtStyle].keyLightIntensity
 );
-moonLight.position.set(-28, 42, 24);
-// У нічному похмурому лісі різкі тіні кидають ЛИШЕ фари авто (SpotLight 2048x2048), а небо дає м'яке розсіяне сяйво!
-moonLight.castShadow = false;
-scene.add(moonLight);
-scene.add(moonLight.target);
+sunLight.position.set(14, 32, -26);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(isMobileGPU ? 2048 : 4096, isMobileGPU ? 2048 : 4096);
+sunLight.shadow.camera.left = -24;
+sunLight.shadow.camera.right = 24;
+sunLight.shadow.camera.top = 24;
+sunLight.shadow.camera.bottom = -24;
+sunLight.shadow.camera.near = 4;
+sunLight.shadow.camera.far = 84;
+sunLight.shadow.bias = -0.00025;
+sunLight.shadow.normalBias = 0.018;
+sunLight.shadow.radius = 1.35;
+scene.add(sunLight);
+scene.add(sunLight.target);
 
-// 2. Живий багатобіомний світ у Стилі №1 + 5 авторських машин!
+// 2. Зимовий міський квартал-діорама + тактильна фізика авто та збиваних гідрантів/стовпчиків!
 const cityLayout = createTestDistrictLayout();
 const carPhysics = new VehiclePhysics(activeTuning);
 const propsPhysics = new PropsPhysicsSystem(cityLayout);
@@ -112,9 +124,10 @@ const styleLabStage = new StyleLabStage(activeArtStyle);
 scene.add(styleLabStage.group);
 
 const cameraRig = new TactileCameraRig(initVp.w / initVp.h);
+cameraRig.camera.layers.enable(1); // Шар 1 = контактні тіні й частинки (приховуються під час проходу нормалей контуру!)
 const sound = new ProceduralSoundEngine();
 
-// 3. Кінематографічний 16-bit HDR стек із апаратним DepthTexture для GTAO, оптичного Bokeh DoF дрона та SMAA!
+// 3. Стек рендерингу діорами: HDR буфер + DepthTexture + Normal буфер фасок + 1px чорнильний контур + SSAO + SMAA!
 const rtW = Math.max(1, Math.floor(initVp.w * targetDpr));
 const rtH = Math.max(1, Math.floor(initVp.h * targetDpr));
 const hdrTarget = new THREE.WebGLRenderTarget(rtW, rtH, {
@@ -123,6 +136,13 @@ const hdrTarget = new THREE.WebGLRenderTarget(rtW, rtH, {
   samples: 0,
 });
 
+const normalTarget = new THREE.WebGLRenderTarget(rtW, rtH, {
+  type: THREE.UnsignedByteType,
+  format: THREE.RGBAFormat,
+  samples: 0,
+});
+const normalOverrideMat = new THREE.MeshNormalMaterial();
+
 const composer = new EffectComposer(renderer, hdrTarget);
 composer.renderTarget1.depthTexture = new THREE.DepthTexture(rtW, rtH, THREE.UnsignedIntType);
 composer.renderTarget2.depthTexture = new THREE.DepthTexture(rtW, rtH, THREE.UnsignedIntType);
@@ -130,7 +150,6 @@ composer.renderTarget2.depthTexture = new THREE.DepthTexture(rtW, rtH, THREE.Uns
 const renderPass = new RenderPass(scene, cameraRig.camera);
 composer.addPass(renderPass);
 
-// Оптичний прохід GTAO + Bokeh DoF йде ОДРАЗУ після RenderPass (читає tDiffuse та readBuffer.depthTexture без конфліктів!)
 const styleGrade = createStyleGradePass(activeArtStyle);
 styleGrade.setResolution(rtW, rtH);
 composer.addPass(styleGrade.pass);
@@ -147,15 +166,14 @@ composer.addPass(new OutputPass());
 const smaaPass = new SMAAPass(rtW, rtH);
 composer.addPass(smaaPass);
 
-// Завантажуємо справжні CC0 2K PBR фотоскани снігу/болота/ялин PolyHaven, 32-bit HDRI та високополігональні .glb авто!
-loadPhotogrammetryBundle(renderer)
+// Завантажуємо авторський набір .glb моделей діорами (Blender 5.4: седан '94 з люком, фургон FERTALE, гідранти, знаки й будівлі!)
+loadDioramaBundle()
   .then((bundle) => {
-    scene.environment = bundle.nightEnvMap;
-    cityRenderer.attachPhotogrammetryTextures(bundle.textures);
-    carRenderer.attachPhotogrammetryBundle(bundle);
+    cityRenderer.attachDioramaBundle(bundle);
+    carRenderer.attachDioramaBundle(bundle);
   })
   .catch((err) => {
-    console.warn('PBR bundle fallback:', err);
+    console.warn('Diorama GLB bundle fallback:', err);
   });
 
 const syncHudState = () => {
@@ -171,21 +189,21 @@ const applyLightingAndPostForState = () => {
   bloomPass.threshold = preset.bloomThreshold;
   styleGrade.setStyle(activeArtStyle);
 
-  scene.background = new THREE.Color(w.skyColor);
+  activeSkyColor.setHex(w.skyColor);
+  scene.background = activeSkyColor;
   fog.color.setHex(w.fogColor);
   fog.density = w.fogDensity;
   hemiLight.color.setHex(w.ambientColor);
   hemiLight.groundColor.setHex(preset.hemiGroundHex);
   hemiLight.intensity = w.ambientIntensity;
-  moonLight.color.setHex(w.moonColor);
-  moonLight.intensity = w.moonIntensity;
+  sunLight.color.setHex(w.moonColor);
+  sunLight.intensity = w.moonIntensity;
   cityRenderer.applyWeather(w);
 };
 
 const syncStageVisibility = () => {
   const lab = hud.isStyleLabOpen;
   appEl.classList.toggle('style-lab-active', lab);
-  // Живий світ залишається видимим завжди: Вітрина 5 авто стоїть просто на справжньому S-вигині!
   cityRenderer.group.visible = true;
   cityRenderer.meetCarsGroup.visible = !lab;
   styleLabStage.group.visible = lab;
@@ -222,6 +240,7 @@ const syncViewportLayout = () => {
   const dpr = renderer.getPixelRatio();
   const nextRtW = Math.max(1, Math.floor(w * dpr));
   const nextRtH = Math.max(1, Math.floor(h * dpr));
+  normalTarget.setSize(nextRtW, nextRtH);
   if (composer.renderTarget1.depthTexture) {
     composer.renderTarget1.depthTexture.image.width = nextRtW;
     composer.renderTarget1.depthTexture.image.height = nextRtH;
@@ -366,7 +385,6 @@ if (openLineupFromUrl) {
   hud.toggleStyleLab(true);
 }
 
-// Обертання та зум мишею / пальцем у режимі Вітрини 5 Авто [V]
 let draggingLab = false;
 let lastPtrX = 0;
 renderer.domElement.addEventListener('pointerdown', (e) => {
@@ -406,12 +424,39 @@ window.addEventListener('resize', handleScreenChange);
 window.addEventListener('orientationchange', handleScreenChange);
 window.visualViewport?.addEventListener('resize', handleScreenChange);
 
+const renderDioramaComposerFrame = () => {
+  const prevShadow = renderer.shadowMap.autoUpdate;
+  renderer.shadowMap.autoUpdate = false;
+  cameraRig.camera.layers.disable(1);
+  scene.overrideMaterial = normalOverrideMat;
+  scene.background = normalPassBgColor;
+  scene.fog = null;
+
+  renderer.setRenderTarget(normalTarget);
+  renderer.clear();
+  renderer.render(scene, cameraRig.camera);
+  renderer.setRenderTarget(null);
+
+  scene.overrideMaterial = null;
+  scene.background = activeSkyColor;
+  scene.fog = fog;
+  cameraRig.camera.layers.enable(1);
+  renderer.shadowMap.autoUpdate = prevShadow;
+
+  styleGrade.setBuffersAndOptics(
+    composer.readBuffer.depthTexture ?? null,
+    normalTarget.texture,
+    cameraRig.camera.near,
+    cameraRig.camera.far
+  );
+  composer.render();
+};
+
 // 4. Fixed-Timestep цикл (120 Hz)
 const FIXED_DT = 1 / 120;
 let accumulator = 0;
 let prevTime = performance.now();
 let elapsedTotal = 0;
-let hitStopRemaining = 0;
 let hitStopCooldown = 0;
 
 function frame(now: number): void {
@@ -425,10 +470,10 @@ function frame(now: number): void {
     elapsedTotal += rawDt;
     styleLabStage.animate(elapsedTotal);
     cameraRig.update(rawDt, carPhysics);
-    cityRenderer.updateTimeAndCar(elapsedTotal, -1.8, 2.2, 0, 0, 0, cameraRig.camera);
+    cityRenderer.updateTimeAndCar(elapsedTotal, -1.25, 1.55, 0, 0, 0, cameraRig.camera);
     const vp = getEffectiveViewport();
     hud.updateLineupLabels(cameraRig.camera, styleLabStage.slots, vp.w, vp.h);
-    composer.render();
+    renderDioramaComposerFrame();
     return;
   }
 
@@ -441,8 +486,6 @@ function frame(now: number): void {
     : input.poll(carPhysics.speedKmh, rawDt);
   touchOverlay.updateHudState(carPhysics, rawDt);
 
-  void hitStopRemaining;
-
   accumulator += rawDt;
   let frameConeHits = 0;
   let steps = 0;
@@ -454,7 +497,7 @@ function frame(now: number): void {
       frameConeHits += propsPhysics.recentHits;
 
       if (carPhysics.justLanded) {
-        cameraRig.addShake(0.20);
+        cameraRig.addShake(0.18);
         frameConeHits += 1;
       }
 
@@ -462,7 +505,7 @@ function frame(now: number): void {
         for (const ev of carPhysics.collisionEvents) {
           if (!ev.isScrape && ev.impactSpeed > 6.5 && hitStopCooldown <= 0) {
             hitStopCooldown = 0.45;
-            cameraRig.addShake(Math.min(0.45, ev.impactSpeed * 0.035));
+            cameraRig.addShake(Math.min(0.38, ev.impactSpeed * 0.03));
           }
         }
       }
@@ -476,9 +519,12 @@ function frame(now: number): void {
     accumulator = 0;
   }
 
-  moonLight.position.set(carPhysics.x - 24, 42, carPhysics.z + 24);
-  moonLight.target.position.set(carPhysics.x, 0, carPhysics.z);
-  moonLight.target.updateMatrixWorld();
+  // Тіньова фрустум-камера зимового сонця рухається за авто (крок квантизації 0.25 м, щоб тіні не мерехтіли!)
+  const snapX = Math.round(carPhysics.x * 4) * 0.25;
+  const snapZ = Math.round(carPhysics.z * 4) * 0.25;
+  sunLight.position.set(snapX + 14, 32, snapZ - 26);
+  sunLight.target.position.set(snapX, 0, snapZ);
+  sunLight.target.updateMatrixWorld();
 
   cityRenderer.terrain.commitFrameUpdates();
   const isBraking = ctrl.brake > 0.1 || ctrl.handbrake;
@@ -516,28 +562,18 @@ function frame(now: number): void {
   sound.update(carPhysics, ctrl, frameConeHits);
   hud.update(carPhysics, currentWeather());
 
-  const updateCinemaOptics = () => {
-    const camPos = cameraRig.camera.position;
-    const dx = camPos.x - carPhysics.x;
-    const dy = camPos.y - (carPhysics.y + 0.65);
-    const dz = camPos.z - carPhysics.z;
-    const focusDist = Math.hypot(dx, dy, dz);
-    const dofStrength = hud.isStyleLabOpen ? 0.45 : cameraRig.mode === 'aerial' ? 1.0 : 0.25;
-    styleGrade.setDepthAndOptics(
-      composer.readBuffer.depthTexture ?? null,
-      cameraRig.camera.near,
-      cameraRig.camera.far,
-      focusDist,
-      dofStrength
-    );
-  };
-  updateCinemaOptics();
-
-  composer.render();
+  renderDioramaComposerFrame();
 }
 
-// Стартуємо з миттєвим розрахунком висоти лісової колії та світла фар на 1-му кадрі!
-carPhysics.step(1 / 60, { throttle: 0, brake: 0, steer: 0, handbrake: false, nitro: false }, cityLayout, currentWeather(), currentTires(), cityRenderer.terrain);
+carPhysics.step(
+  1 / 60,
+  { throttle: 0, brake: 0, steer: 0, handbrake: false, nitro: false },
+  cityLayout,
+  currentWeather(),
+  currentTires(),
+  cityRenderer.terrain
+);
+cameraRig.snapToCar(carPhysics);
 cityRenderer.terrain.updateCarLightUniforms(
   carPhysics.x,
   carPhysics.y,
@@ -551,18 +587,8 @@ requestAnimationFrame(frame);
 
 // Режим фотозйомки [F9] та dev-автоверифікації (?autosnap=1)
 let photoCounter = 1;
-const captureCompositeDataUrl = (): string => {
-  const camPos = cameraRig.camera.position;
-  const focusDist = Math.hypot(camPos.x - carPhysics.x, camPos.y - (carPhysics.y + 0.65), camPos.z - carPhysics.z);
-  const dofStrength = hud.isStyleLabOpen ? 0.45 : cameraRig.mode === 'aerial' ? 1.0 : 0.25;
-  styleGrade.setDepthAndOptics(
-    composer.readBuffer.depthTexture ?? null,
-    cameraRig.camera.near,
-    cameraRig.camera.far,
-    focusDist,
-    dofStrength
-  );
-  composer.render();
+const captureCompositeDataUrl = (includeHud = true): string => {
+  renderDioramaComposerFrame();
   const glCanvas = renderer.domElement;
   const out = document.createElement('canvas');
   out.width = glCanvas.width;
@@ -570,16 +596,18 @@ const captureCompositeDataUrl = (): string => {
   const ctx = out.getContext('2d')!;
   ctx.drawImage(glCanvas, 0, 0);
 
-  const scale = glCanvas.width / Math.max(1, glCanvas.clientWidth);
-  const mapC = document.querySelector<HTMLCanvasElement>('#hf-minimap');
-  if (mapC && !hud.isStyleLabOpen) {
-    const r = mapC.getBoundingClientRect();
-    ctx.drawImage(mapC, r.left * scale, r.top * scale, r.width * scale, r.height * scale);
-  }
-  const tachC = document.querySelector<HTMLCanvasElement>('#hf-tach-canvas');
-  if (tachC && !hud.isStyleLabOpen) {
-    const r = tachC.getBoundingClientRect();
-    ctx.drawImage(tachC, r.left * scale, r.top * scale, r.width * scale, r.height * scale);
+  if (includeHud) {
+    const scale = glCanvas.width / Math.max(1, glCanvas.clientWidth);
+    const mapC = document.querySelector<HTMLCanvasElement>('#hf-minimap');
+    if (mapC && !hud.isStyleLabOpen) {
+      const r = mapC.getBoundingClientRect();
+      ctx.drawImage(mapC, r.left * scale, r.top * scale, r.width * scale, r.height * scale);
+    }
+    const tachC = document.querySelector<HTMLCanvasElement>('#hf-tach-canvas');
+    if (tachC && !hud.isStyleLabOpen) {
+      const r = tachC.getBoundingClientRect();
+      ctx.drawImage(tachC, r.left * scale, r.top * scale, r.width * scale, r.height * scale);
+    }
   }
   return out.toDataURL('image/png');
 };
@@ -589,7 +617,7 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     const a = document.createElement('a');
     a.download = `heat_five_snap_${photoCounter++}.png`;
-    a.href = captureCompositeDataUrl();
+    a.href = captureCompositeDataUrl(true);
     document.body.appendChild(a);
     a.click();
     a.remove();

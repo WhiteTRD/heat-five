@@ -165,14 +165,14 @@ export interface PaintSwatch {
 }
 
 export const PAINT_SWATCHES: PaintSwatch[] = [
-  { name: 'VeilSide Мандарин', bodyHex: 0xe86a17, roofHex: 0xe86a17, accentHex: 0x161b29, roughness: 0.28, metalness: 0.24 },
-  { name: 'Bayside Синій', bodyHex: 0x2563eb, roofHex: 0x2563eb, accentHex: 0xe2e8f0, roughness: 0.26, metalness: 0.30 },
-  { name: '2F2F Сріблястий Шампань', bodyHex: 0xcbbfb0, roofHex: 0xd4c9ba, accentHex: 0x1e40af, roughness: 0.24, metalness: 0.42 },
-  { name: 'Panda Trueno Білий', bodyHex: 0xebe6df, roofHex: 0xf2ede6, accentHex: 0x171c2b, roughness: 0.32, metalness: 0.12 },
-  { name: 'Toretto Чорний Глянець', bodyHex: 0x1d2330, roofHex: 0x232a3a, accentHex: 0xcbd5e1, roughness: 0.24, metalness: 0.36 },
-  { name: 'Eclipse Лайм 2001', bodyHex: 0x65a30d, roofHex: 0x65a30d, accentHex: 0x171c2b, roughness: 0.28, metalness: 0.22 },
-  { name: 'Shibuya Рубін', bodyHex: 0xc83232, roofHex: 0xc83232, accentHex: 0xfef2f2, roughness: 0.26, metalness: 0.26 },
-  { name: 'Top Secret Золотий', bodyHex: 0xd49b35, roofHex: 0xd49b35, accentHex: 0x171c2b, roughness: 0.24, metalness: 0.35 },
+  { name: 'Вершковий Кремовий ’94', bodyHex: 0xfaf3bf, roofHex: 0xfaf3bf, accentHex: 0x1a282c, roughness: 0.76, metalness: 0.04 },
+  { name: 'Полин Фургона FERTALE', bodyHex: 0x7a9989, roofHex: 0x8aa899, accentHex: 0x5e1f1a, roughness: 0.82, metalness: 0.05 },
+  { name: 'Теракотовий Гідрант', bodyHex: 0xa63c22, roofHex: 0xa63c22, accentHex: 0x1a282c, roughness: 0.76, metalness: 0.06 },
+  { name: 'Зимовий Молочний', bodyHex: 0xe4eadf, roofHex: 0xe4eadf, accentHex: 0x1a282c, roughness: 0.78, metalness: 0.04 },
+  { name: 'Нічний Петролевий', bodyHex: 0x1f363b, roofHex: 0x1f363b, accentHex: 0xcbd5e1, roughness: 0.74, metalness: 0.08 },
+  { name: 'Теплий Гірчичний', bodyHex: 0xd99b38, roofHex: 0xd99b38, accentHex: 0x1a282c, roughness: 0.76, metalness: 0.05 },
+  { name: 'Бордовий Цегляний', bodyHex: 0x6e2624, roofHex: 0x6e2624, accentHex: 0xfaf3bf, roughness: 0.76, metalness: 0.05 },
+  { name: 'Холодний Блакитний Лід', bodyHex: 0x688f99, roofHex: 0x688f99, accentHex: 0x1a282c, roughness: 0.76, metalness: 0.06 },
 ];
 
 export interface NeonPreset {
@@ -266,9 +266,9 @@ export function createDefaultTuning(carIndex = 4): TuningConfig {
     engineLevel: 2,
     aeroStage: 1,
     suspension: 'street',
-    paintIndex: spec.id === 'r34' ? 2 : spec.defaultPaintIdx, // Теплий 2F2F Сріблястий Шампань для ідеальної читабельності в ночі як на фото!
+    paintIndex: spec.id === 'r34' ? 0 : spec.defaultPaintIdx, // Вершковий Кремовий #faf3bf за замовчуванням — 1:1 референсне фото!
     neonIndex: 0,
     rimIndex: spec.id === 'charger' || spec.id === 'r34' ? 1 : 0,
-    liveryIndex: spec.id === 'charger' ? 3 : 0,
+    liveryIndex: 0,
   };
 }

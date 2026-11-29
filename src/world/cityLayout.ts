@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { SeededRNG } from '../core/rng';
 import { WeatherPreset } from './weatherPresets';
 
 export type BuildingArchetype = 'workshop' | 'ramen' | 'shop' | 'townhouse' | 'clubhouse' | 'shack';
@@ -16,6 +15,7 @@ export interface OrientedBuilding {
   wallTint: number;
   trimTint: number;
   archetype: BuildingArchetype;
+  glbKind?: 'bld_brick_corner' | 'bld_warehouse' | 'bld_right_shop';
 }
 
 export interface ParkedVoxelCar {
@@ -112,6 +112,16 @@ export interface StreetLampSpawn {
   yaw: number;
 }
 
+export type DioramaPropKind = 'prop_hydrant' | 'prop_bollard' | 'prop_paybox' | 'prop_sign' | 'prop_trashbin';
+
+export interface DioramaPropSpawn {
+  kind: DioramaPropKind;
+  x: number;
+  z: number;
+  yaw: number;
+  radius: number;
+}
+
 export type SurfaceKind =
   | 'asphalt_dry'
   | 'asphalt_wet'
@@ -130,11 +140,14 @@ export interface SurfaceSample {
   onSidewalk: boolean;
 }
 
-// Старт на плавній S-дузі засніженого лісу (попереду 75+ м відкритого коридору й м'якого лівого-правого вигину 1:1 як на фото!)
+/**
+ * Точна стартова композиція 1:1 з референсним кадром:
+ * Кремовий седан '94 стоїть під характерним діагональним кутом (~42°) на мокрій прочищеній смузі якраз навпроти носа сірого фургона FERTALE!
+ */
 export const SPAWN_POSE = {
-  x: 13.5,
-  z: 70.0,
-  yaw: 0.25,
+  x: -1.25,
+  z: 1.55,
+  yaw: -2.06,
 };
 
 export interface CityDistrictLayout {
@@ -154,6 +167,7 @@ export interface CityDistrictLayout {
   fenceSpawns: FenceSegmentSpawn[];
   trees: TreeSpawn[];
   lamps: StreetLampSpawn[];
+  dioramaProps: DioramaPropSpawn[];
   gridRes: number;
   surfaceGrid: Uint8Array;
   puddleGrid: Uint8Array;
@@ -164,7 +178,7 @@ export function sampleSplinePoints(
   samplesPerMeter = 0.55
 ): { x: number; z: number; tx: number; tz: number }[] {
   const vecs = spec.points.map(([x, z]) => new THREE.Vector3(x, 0, z));
-  const curve = new THREE.CatmullRomCurve3(vecs, spec.closed, 'catmullrom', 0.45);
+  const curve = new THREE.CatmullRomCurve3(vecs, spec.closed, 'catmullrom', 0.25);
   const totalLen = curve.getLength();
   const count = Math.max(24, Math.ceil(totalLen * samplesPerMeter));
   const out: { x: number; z: number; tx: number; tz: number }[] = [];
@@ -181,122 +195,243 @@ export function sampleSplinePoints(
 }
 
 export function createTestDistrictLayout(): CityDistrictLayout {
-  const halfExtent = 150;
-  const rng = new SeededRNG(77421);
+  const halfExtent = 95;
 
-  const mainLoopPoints: [number, number][] = [
-    [22, 108],
-    [14, 72],
-    [3, 30],
-    [10, -16],
-    [-4, -64],
-    [-42, -104],
-    [-92, -92],
-    [-114, -42],
-    [-104, 22],
-    [-78, 84],
-    [-26, 116],
+  // Затишний міський зимовий квартал-діорама (~260 м по колу):
+  // 1) Західна вулиця (X = 0, Z = 36 .. -36): ЕТАЛОННА ВУЛИЦЯ З ФОТО (прочищений мокрий асфальт + засніжені тротуари й каша!)
+  // 2) Північний провулок (Z = -44, X = 8 .. 54): НЕРОЗЧИЩЕНИЙ ГЛИБОКИЙ СНІГ (машина прорізає глибокі борозни у свіжому заметі!)
+  // 3) Східний складський двір (X = 62, Z = -36 .. 36): РОЗТАЛЕ БОЛОТО Й СЛЬОТА ДЕПО (фізика в'язкої багнюки у цьому ж графічному стилі!)
+  // 4) Південний бульвар (Z = 44, X = 54 .. 8): Швидкісна зимова пряма для заносу назад на головну вулицю!
+  const loopPoints: [number, number][] = [
+    [0, 32],
+    [0, 12],
+    [0, -12],
+    [0, -34],
+    [10, -45],
+    [31, -46],
+    [52, -45],
+    [62, -34],
+    [62, -10],
+    [62, 14],
+    [62, 34],
+    [52, 45],
+    [31, 46],
+    [10, 45],
   ];
 
   const roads: RoadSplineSpec[] = [
     {
-      id: 'stage1_forest_loop',
+      id: 'diorama_winter_block',
       closed: true,
-      width: 9.2,
+      width: 7.2,
       kind: 'asphalt',
-      points: mainLoopPoints,
+      points: loopPoints,
     },
   ];
 
-  const sampledLoop = sampleSplinePoints(roads[0], 0.85);
-  const trees: TreeSpawn[] = [];
+  // Архітектурні будівлі навколо стартової вулиці (1:1 композиція кадру!) та внутрішнього двору кварталу
+  const buildings: OrientedBuilding[] = [
+    // Лівий передній цегляний будинок із засніженим піддашком та теплим помаранчевим світлом у вітрині!
+    {
+      cx: -10.8,
+      cz: 4.8,
+      halfW: 4.6,
+      halfD: 5.8,
+      sidewalkPad: 0,
+      height: 9.5,
+      yaw: 0,
+      roofTint: 0xb8d6c6,
+      wallTint: 0x362423,
+      trimTint: 0x241819,
+      archetype: 'ramen',
+      glbKind: 'bld_brick_corner',
+    },
+    // Лівий середній та верхній ступінчасті бетонні склади з парапетами й вентиляцією на даху (верхній лівий кут фото!)
+    {
+      cx: -10.7,
+      cz: -8.6,
+      halfW: 4.4,
+      halfD: 7.0,
+      sidewalkPad: 0,
+      height: 5.8,
+      yaw: 0,
+      roofTint: 0xb8d6c6,
+      wallTint: 0x7e9e94,
+      trimTint: 0x5c7872,
+      archetype: 'workshop',
+      glbKind: 'bld_warehouse',
+    },
+    {
+      cx: -10.7,
+      cz: -23.5,
+      halfW: 4.4,
+      halfD: 7.0,
+      sidewalkPad: 0,
+      height: 5.8,
+      yaw: 0,
+      roofTint: 0xb8d6c6,
+      wallTint: 0x7e9e94,
+      trimTint: 0x5c7872,
+      archetype: 'workshop',
+      glbKind: 'bld_warehouse',
+    },
+    // Праві будівлі з широкими піддашками, відсунуті на cx = 14.4 м, щоб правий тротуар із ліхтарем, драбинкою та червоним знаком був повністю відкритий як на фото!
+    {
+      cx: 14.4,
+      cz: -5.8,
+      halfW: 4.6,
+      halfD: 7.5,
+      sidewalkPad: 0,
+      height: 8.2,
+      yaw: 0,
+      roofTint: 0xb8d6c6,
+      wallTint: 0x627768,
+      trimTint: 0x241819,
+      archetype: 'shop',
+      glbKind: 'bld_right_shop',
+    },
+    {
+      cx: 14.4,
+      cz: 10.8,
+      halfW: 4.6,
+      halfD: 7.5,
+      sidewalkPad: 0,
+      height: 8.2,
+      yaw: 0,
+      roofTint: 0xb8d6c6,
+      wallTint: 0x627768,
+      trimTint: 0x241819,
+      archetype: 'shop',
+      glbKind: 'bld_right_shop',
+    },
+    // Внутрішні та зовнішні корпуси вздовж північної снігової та східної складської вулиць
+    {
+      cx: 31.0,
+      cz: -18.0,
+      halfW: 8.5,
+      halfD: 6.5,
+      sidewalkPad: 0,
+      height: 5.8,
+      yaw: Math.PI * 0.5,
+      roofTint: 0xb8d6c6,
+      wallTint: 0x7e9e94,
+      trimTint: 0x5c7872,
+      archetype: 'workshop',
+      glbKind: 'bld_warehouse',
+    },
+    {
+      cx: 31.0,
+      cz: 18.0,
+      halfW: 6.5,
+      halfD: 5.5,
+      sidewalkPad: 0,
+      height: 9.5,
+      yaw: -Math.PI * 0.5,
+      roofTint: 0xb8d6c6,
+      wallTint: 0x362423,
+      trimTint: 0x241819,
+      archetype: 'ramen',
+      glbKind: 'bld_brick_corner',
+    },
+    {
+      cx: 31.0,
+      cz: -59.5,
+      halfW: 7.0,
+      halfD: 4.5,
+      sidewalkPad: 0,
+      height: 5.8,
+      yaw: -Math.PI * 0.5,
+      roofTint: 0xb8d6c6,
+      wallTint: 0x7e9e94,
+      trimTint: 0x5c7872,
+      archetype: 'workshop',
+      glbKind: 'bld_warehouse',
+    },
+    {
+      cx: 76.5,
+      cz: 0.0,
+      halfW: 4.6,
+      halfD: 7.5,
+      sidewalkPad: 0,
+      height: 8.2,
+      yaw: 0,
+      roofTint: 0xb8d6c6,
+      wallTint: 0x627768,
+      trimTint: 0x241819,
+      archetype: 'shop',
+      glbKind: 'bld_right_shop',
+    },
+  ];
 
-  // 1. ЩІЛЬНІ КОЛОНИ ЗАСНІЖЕНИХ СКАНДИНАВСЬКИХ ЯЛИН УЗДОВЖ БРОВОК (1:1 пропорції референсного фото!):
-  // Вузькі конічні крони (радіус ~1.5 м) стоять густо одразу за сніговими буртами (від 4.7 м від осі снігової дороги),
-  // не нависаючи над самою машиною в аеро-камері й не блокуючи огляд!
-  for (let i = 0; i < sampledLoop.length; i += 1) {
-    const p = sampledLoop[i];
-    const u = i / sampledLoop.length;
-    const nx = -p.tz;
-    const nz = p.tx;
+  // Припарковані фургони доставки FERTALE (перший стоїть носом вліво-вниз під +8.5° по даху 1:1 як на референсному фото!)
+  const parkedCars: ParkedVoxelCar[] = [
+    {
+      x: 2.15,
+      z: -1.35,
+      yaw: 1.95,
+      bodyColor: 0x7a9989,
+      lightsOn: false,
+      halfW: 1.06,
+      halfL: 2.68,
+    },
+    {
+      x: 42.0,
+      z: -48.5,
+      yaw: 1.62,
+      bodyColor: 0x7a9989,
+      lightsOn: false,
+      halfW: 1.06,
+      halfL: 2.68,
+    },
+    {
+      x: 66.2,
+      z: 18.0,
+      yaw: 0.12,
+      bodyColor: 0x7a9989,
+      lightsOn: false,
+      halfW: 1.06,
+      halfL: 2.68,
+    },
+  ];
 
-    const isHighway = u > 0.67;
-    const isBog = u > 0.36 && u <= 0.67;
-    const minTrunkClear = isHighway ? 7.6 : isBog ? 7.5 : 4.75;
+  // Вигнуті вуличні ліхтарі (консоль у glTF дивиться в +Z, тому yaw = +PI/2 світить вправо +X, а -PI/2 — вліво -X!)
+  const lamps: StreetLampSpawn[] = [
+    { x: -4.25, z: -5.40, yaw: Math.PI * 0.5 },  // Лівий верхній ліхтар із тінню вліво-вниз!
+    { x: 6.15, z: -4.20, yaw: -Math.PI * 0.5 },  // Правий ліхтар із драбинкою на відкритому тротуарі!
+    { x: -4.25, z: 16.0, yaw: Math.PI * 0.5 },
+    { x: 6.15, z: 18.5, yaw: -Math.PI * 0.5 },
+    { x: 20.0, z: -50.8, yaw: 0 },
+    { x: 46.0, z: -50.8, yaw: 0 },
+    { x: 67.5, z: -12.0, yaw: -Math.PI * 0.5 },
+    { x: 67.5, z: 14.0, yaw: -Math.PI * 0.5 },
+    { x: 28.0, z: 50.8, yaw: Math.PI },
+  ];
 
-    for (const side of [-1, 1]) {
-      const off1 = minTrunkClear + rng.range(0.15, 2.35);
-      const tx1 = p.x + nx * side * off1 + rng.range(-0.65, 0.65);
-      const tz1 = p.z + nz * side * off1 + rng.range(-0.65, 0.65);
-
-      if (!isTooCloseToRoad(tx1, tz1, sampledLoop, minTrunkClear - 0.15)) {
-        const isBareTwig = rng.next() < 0.16;
-        trees.push({
-          x: tx1,
-          z: tz1,
-          kind: isBareTwig ? 'willow' : 'pine',
-          scale: rng.range(0.86, 1.24),
-          tintHex: 0x223347,
-          colliderRadius: 0.36,
-          snowLoad: isBog ? rng.range(0.45, 0.75) : rng.range(0.80, 1.0),
-        });
-      }
-
-      const off2 = minTrunkClear + rng.range(2.8, 6.8);
-      const tx2 = p.x + nx * side * off2 + rng.range(-1.2, 1.2);
-      const tz2 = p.z + nz * side * off2 + rng.range(-1.2, 1.2);
-      if (!isTooCloseToRoad(tx2, tz2, sampledLoop, minTrunkClear + 1.8)) {
-        trees.push({
-          x: tx2,
-          z: tz2,
-          kind: rng.next() < 0.14 ? 'willow' : 'pine',
-          scale: rng.range(0.92, 1.38),
-          tintHex: 0x1e2e40,
-          colliderRadius: 0.38,
-          snowLoad: isBog ? rng.range(0.45, 0.75) : rng.range(0.80, 1.0),
-        });
-      }
-    }
-  }
-
-  // 2. БЕЗКРАЄ ГУСТЕ МОРЕ СКАНДИНАВСЬКОЇ ТАЙГИ ПО ВСІЙ ПЛОЩІ 300x300 М (~5800 дерев без прогалин!)
-  let attempts = 0;
-  while (trees.length < 5800 && attempts < 28000) {
-    attempts++;
-    const tx = rng.range(-halfExtent + 3, halfExtent - 3);
-    const tz = rng.range(-halfExtent + 3, halfExtent - 3);
-
-    if (isTooCloseToRoad(tx, tz, sampledLoop, 7.2)) continue;
-
-    let tooCloseTree = false;
-    for (let k = Math.max(0, trees.length - 160); k < trees.length; k++) {
-      const ex = trees[k];
-      if ((tx - ex.x) * (tx - ex.x) + (tz - ex.z) * (tz - ex.z) < 3.4) {
-        tooCloseTree = true;
-        break;
-      }
-    }
-    if (tooCloseTree) continue;
-
-    trees.push({
-      x: tx,
-      z: tz,
-      kind: rng.next() < 0.13 ? 'willow' : 'pine',
-      scale: rng.range(0.92, 1.52),
-      tintHex: 0x1d2d3f,
-      colliderRadius: 0.38,
-      snowLoad: rng.range(0.75, 1.0),
-    });
-  }
+  // Фізичні збивані вуличні предмети (1:1 пожежний гідрант, стовпчик, паркомат, знак заборони повороту та бак для сміття з фото!)
+  const dioramaProps: DioramaPropSpawn[] = [
+    { kind: 'prop_hydrant', x: 4.15, z: 4.05, yaw: 0.20, radius: 0.36 },
+    { kind: 'prop_bollard', x: 5.15, z: 6.20, yaw: 0.0, radius: 0.32 },
+    { kind: 'prop_paybox', x: 2.25, z: 8.45, yaw: -0.22, radius: 0.38 },
+    { kind: 'prop_sign', x: 5.65, z: 0.65, yaw: -0.18, radius: 0.34 },
+    { kind: 'prop_hydrant', x: -4.15, z: 4.45, yaw: -0.35, radius: 0.36 },
+    { kind: 'prop_trashbin', x: -4.85, z: -9.85, yaw: 0.4, radius: 0.38 },
+    // Додаткові інтерактивні гідранти й знаки вздовж усього кварталу
+    { kind: 'prop_hydrant', x: 14.5, z: -49.5, yaw: 1.57, radius: 0.36 },
+    { kind: 'prop_sign', x: 54.0, z: -49.5, yaw: 0.0, radius: 0.34 },
+    { kind: 'prop_bollard', x: 57.5, z: -6.0, yaw: 0.0, radius: 0.32 },
+    { kind: 'prop_hydrant', x: 57.5, z: 12.0, yaw: -1.57, radius: 0.36 },
+    { kind: 'prop_paybox', x: 38.0, z: 49.5, yaw: 0.0, radius: 0.38 },
+    { kind: 'prop_sign', x: 16.0, z: 49.5, yaw: 0.0, radius: 0.34 },
+  ];
 
   const gridRes = 64;
   return {
     halfExtent,
     cellPitch: (halfExtent * 2) / gridRes,
-    roadWidth: 9.2,
-    sidewalkWidth: 0,
-    buildings: [],
-    parkedCars: [],
+    roadWidth: 7.2,
+    sidewalkWidth: 4.5,
+    buildings,
+    parkedCars,
     roads,
     puddles: [],
     golfBunkers: [],
@@ -305,27 +440,13 @@ export function createTestDistrictLayout(): CityDistrictLayout {
     ponds: [],
     ramps: [],
     fenceSpawns: [],
-    trees,
-    lamps: [],
+    trees: [],
+    lamps,
+    dioramaProps,
     gridRes,
     surfaceGrid: new Uint8Array(gridRes * gridRes),
     puddleGrid: new Uint8Array(gridRes * gridRes),
   };
-}
-
-function isTooCloseToRoad(
-  wx: number,
-  wz: number,
-  pts: { x: number; z: number }[],
-  minDist: number
-): boolean {
-  const minSq = minDist * minDist;
-  for (let i = 0; i < pts.length; i++) {
-    const dx = wx - pts[i].x;
-    const dz = wz - pts[i].z;
-    if (dx * dx + dz * dz < minSq) return true;
-  }
-  return false;
 }
 
 export function sampleWorldSurface(

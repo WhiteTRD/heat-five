@@ -761,10 +761,77 @@ export class VehiclePhysics {
   }
 
   private resolveWorldCollisions(layout: CityDistrictLayout, terrain?: DeformableTerrainSystem): void {
-    const carRadius = Math.max(1.08, this.spec.width * 0.56);
+    const carRadius = Math.max(1.02, this.spec.width * 0.54);
 
-    // М'яке ковзне відхилення при дотику до стовбурів лісу (збереження 88% дотичної швидкості — жодних застрягань!)
+    // Пружно-ковзне зіткнення з будівлями діорами та припаркованими фургонами FERTALE (OBB vs Circle):
+    const resolveObb = (cx: number, cz: number, halfW: number, halfD: number, yaw: number, bounce = 0.22) => {
+      const dx = this.x - cx;
+      const dz = this.z - cz;
+      const c = Math.cos(-yaw);
+      const s = Math.sin(-yaw);
+      const lx = dx * c - dz * s;
+      const lz = dx * s + dz * c;
+
+      const clampedX = Math.max(-halfW, Math.min(halfW, lx));
+      const clampedZ = Math.max(-halfD, Math.min(halfD, lz));
+      const penX = lx - clampedX;
+      const penZ = lz - clampedZ;
+      const distSq = penX * penX + penZ * penZ;
+      if (distSq < carRadius * carRadius) {
+        let lnx = 0;
+        let lnz = 0;
+        let pen = 0;
+        if (distSq > 1e-6) {
+          const d = Math.sqrt(distSq);
+          lnx = penX / d;
+          lnz = penZ / d;
+          pen = carRadius - d;
+        } else {
+          const px = halfW - Math.abs(lx);
+          const pz = halfD - Math.abs(lz);
+          if (px < pz) {
+            lnx = lx >= 0 ? 1 : -1;
+            pen = px + carRadius;
+          } else {
+            lnz = lz >= 0 ? 1 : -1;
+            pen = pz + carRadius;
+          }
+        }
+        const cInv = Math.cos(yaw);
+        const sInv = Math.sin(yaw);
+        const nx = lnx * cInv - lnz * sInv;
+        const nz = lnx * sInv + lnz * cInv;
+
+        this.x += nx * pen;
+        this.z += nz * pen;
+        const vn = this.vx * nx + this.vz * nz;
+        if (vn < 0) {
+          const impactSpeed = -vn;
+          this.vx -= nx * vn * (1.0 + bounce);
+          this.vz -= nz * vn * (1.0 + bounce);
+          this.vx *= 0.90;
+          this.vz *= 0.90;
+          this.collisionEvents.push({
+            wx: this.x - nx * carRadius,
+            wz: this.z - nz * carRadius,
+            nx,
+            nz,
+            impactSpeed,
+            isScrape: impactSpeed < 5.5,
+          });
+        }
+      }
+    };
+
     if (this.airClearance < 1.8) {
+      for (let i = 0; i < layout.buildings.length; i++) {
+        const b = layout.buildings[i];
+        resolveObb(b.cx, b.cz, b.halfW, b.halfD, b.yaw, 0.16);
+      }
+      for (let i = 0; i < layout.parkedCars.length; i++) {
+        const pc = layout.parkedCars[i];
+        resolveObb(pc.x, pc.z, pc.halfW, pc.halfL, pc.yaw, 0.28);
+      }
       for (let i = 0; i < layout.trees.length; i++) {
         const tr = layout.trees[i];
         const dx = this.x - tr.x;

@@ -90,6 +90,7 @@ export class VfxSystem {
     this.mistMesh = new THREE.InstancedMesh(mistGeo, mistMat, this.maxMists);
     this.mistMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mistMesh.frustumCulled = false;
+    this.mistMesh.layers.set(1);
 
     this.dummy.scale.set(0, 0, 0);
     this.dummy.updateMatrix();
@@ -126,6 +127,7 @@ export class VfxSystem {
     this.dropletMesh = new THREE.InstancedMesh(dropGeo, dropMat, this.maxDroplets);
     this.dropletMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.dropletMesh.frustumCulled = false;
+    this.dropletMesh.layers.set(1);
     for (let i = 0; i < this.maxDroplets; i++) {
       this.droplets.push({
         alive: false,
@@ -159,6 +161,7 @@ export class VfxSystem {
     this.precipMesh = new THREE.InstancedMesh(moteGeo, moteMat, this.precipCount);
     this.precipMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.precipMesh.frustumCulled = false;
+    this.precipMesh.layers.set(1);
     for (let i = 0; i < this.precipCount; i++) {
       this.motes.push({
         x: (Math.random() - 0.5) * 52,
@@ -240,7 +243,7 @@ export class VfxSystem {
     dt: number,
     car: VehiclePhysics,
     weather: WeatherPreset,
-    tailL?: THREE.Vector3,
+    _tailL?: THREE.Vector3,
     tailR?: THREE.Vector3,
     _neonHex = 0x000000
   ): void {
@@ -258,76 +261,87 @@ export class VfxSystem {
       for (let i = 0; i < 4; i++) {
         const w = car.wheels[i];
         const wheelSpeed = Math.abs(w.wheelAngularVel) * 0.29;
-        const isRear = i >= 2;
 
-        // 1. БОЛОТО: направлені струмені дрібних крапель торфу + вологий бурий туман із калюж!
+        // 1. БОЛОТО ДЕПО: матові бризки мокрого торфу та сльоти з-під коліс!
         if (w.surface === 'swamp_mud' && wheelSpeed > 2.0) {
           const signDir = w.wheelAngularVel >= 0 ? 1 : -1;
-          const throwSpd = Math.min(9.2, 2.4 + wheelSpeed * 0.36 + w.slipRatio * 2.6);
+          const throwSpd = Math.min(8.5, 2.2 + wheelSpeed * 0.34 + w.slipRatio * 2.4);
           const count = w.slipRatio > 0.65 ? 2 : 1;
 
           for (let c = 0; c < count; c++) {
-            const lat = (Math.random() - 0.5) * 0.55;
+            const lat = (Math.random() - 0.5) * 0.52;
             this.spawnDroplet(
               w.wx + backX * 0.24 * signDir,
               w.worldY + 0.12,
               w.wz + backZ * 0.24 * signDir,
               backX * throwSpd * signDir + rightX * lat + car.vx * 0.45,
-              1.15 + Math.random() * (1.2 + w.slipRatio * 1.1),
+              1.10 + Math.random() * (1.1 + w.slipRatio * 1.0),
               backZ * throwSpd * signDir + rightZ * lat + car.vz * 0.45,
-              isRear ? 0x6e3a34 : 0x4a382b,
-              0.85 + Math.random() * 0.5,
-              0.42
+              0x3d3124,
+              0.82 + Math.random() * 0.45,
+              0.40
             );
           }
 
           if (w.puddleDepth > 0.22 || w.slipRatio > 0.5) {
             this.spawnMist(
-              w.wx + backX * 0.32,
-              w.worldY + 0.22,
-              w.wz + backZ * 0.32,
-              backX * (1.8 + wheelSpeed * 0.18) + (Math.random() - 0.5) * 0.9,
-              0.55 + Math.random() * 0.7,
-              backZ * (1.8 + wheelSpeed * 0.18) + (Math.random() - 0.5) * 0.9,
-              isRear ? 0x7d4544 : 0x454d59,
-              0.45,
-              1.45,
-              0.52,
+              w.wx + backX * 0.30,
+              w.worldY + 0.20,
+              w.wz + backZ * 0.30,
+              backX * (1.6 + wheelSpeed * 0.16) + (Math.random() - 0.5) * 0.8,
+              0.48 + Math.random() * 0.6,
+              backZ * (1.6 + wheelSpeed * 0.16) + (Math.random() - 0.5) * 0.8,
+              0x585348,
+              0.42,
+              1.32,
+              0.48,
               1.6
             );
           }
         }
-        // 2. СНІГ: ніжна снігова курява (біля самих стопів тепла рубінова імла, далі — природний синьо-сизий сніговий туман!)
+        // 2. СНІГ І ЗАМЕТИ: м'ятно-сріблястий сніговий пил та грудки каші з-під протектора!
         else if (w.surface === 'snow_verge' && wheelSpeed > 2.6) {
           const signDir = w.wheelAngularVel >= 0 ? 1 : -1;
-          const mistHex = isRear ? 0x6e272b : 0x384d66;
           this.spawnMist(
             w.wx + backX * 0.28 * signDir,
-            w.worldY + 0.20,
+            w.worldY + 0.18,
             w.wz + backZ * 0.28 * signDir,
-            backX * (1.2 + wheelSpeed * 0.14) * signDir + (Math.random() - 0.5) * 0.9,
-            0.42 + Math.random() * (0.50 + w.slipRatio * 0.45),
-            backZ * (1.2 + wheelSpeed * 0.14) * signDir + (Math.random() - 0.5) * 0.9,
-            mistHex,
-            0.55,
-            1.85 + Math.min(0.9, w.slipRatio * 0.55),
+            backX * (1.2 + wheelSpeed * 0.14) * signDir + (Math.random() - 0.5) * 0.85,
+            0.38 + Math.random() * (0.45 + w.slipRatio * 0.40),
+            backZ * (1.2 + wheelSpeed * 0.14) * signDir + (Math.random() - 0.5) * 0.85,
+            0xb4d4c5,
             0.48,
-            0.75
+            1.65 + Math.min(0.8, w.slipRatio * 0.50),
+            0.44,
+            0.80
           );
+          if (w.slipRatio > 0.45) {
+            this.spawnDroplet(
+              w.wx + backX * 0.22 * signDir,
+              w.worldY + 0.12,
+              w.wz + backZ * 0.22 * signDir,
+              backX * (2.4 + wheelSpeed * 0.25) * signDir + (Math.random() - 0.5) * 0.8 + car.vx * 0.4,
+              1.0 + Math.random() * 1.1,
+              backZ * (2.4 + wheelSpeed * 0.25) * signDir + (Math.random() - 0.5) * 0.8 + car.vz * 0.4,
+              0x8cb0a2,
+              0.75,
+              0.36
+            );
+          }
         }
-        // 3. АСФАЛЬТ: самоочищення протектора після болота/снігу + м'який сизий дим у глибокому дрифті!
+        // 3. МОКРИЙ АСФАЛЬТ: самоочищення шин + водяна імла в глибокому заносі!
         else {
           if (w.shedRate > 0.16 && wheelSpeed > 6.5) {
-            const shedHex = w.mudCoat >= w.snowCoat ? 0x2b1e14 : 0x4b627d;
+            const shedHex = w.mudCoat >= w.snowCoat ? 0x3b2f22 : 0x8fb3a5;
             this.spawnDroplet(
               w.wx,
               w.worldY + 0.16,
               w.wz,
-              backX * (2.2 + Math.random() * 1.6) + (Math.random() - 0.5) * 1.2 + car.vx * 0.5,
-              1.0 + Math.random() * 1.3,
-              backZ * (2.2 + Math.random() * 1.6) + (Math.random() - 0.5) * 1.2 + car.vz * 0.5,
+              backX * (2.2 + Math.random() * 1.6) + (Math.random() - 0.5) * 1.1 + car.vx * 0.5,
+              1.0 + Math.random() * 1.2,
+              backZ * (2.2 + Math.random() * 1.6) + (Math.random() - 0.5) * 1.1 + car.vz * 0.5,
               shedHex,
-              0.65,
+              0.62,
               0.34
             );
           }
@@ -336,52 +350,37 @@ export class VfxSystem {
               w.wx + backX * 0.25,
               w.worldY + 0.18,
               w.wz + backZ * 0.25,
-              (Math.random() - 0.5) * 0.8,
-              0.42 + Math.random() * 0.50,
-              (Math.random() - 0.5) * 0.8,
-              isRear ? 0x5e2b30 : 0x3d4f66,
-              0.55,
-              1.95,
-              0.52,
-              -0.25
+              (Math.random() - 0.5) * 0.75,
+              0.38 + Math.random() * 0.45,
+              (Math.random() - 0.5) * 0.75,
+              0x9abbb0,
+              0.50,
+              1.75,
+              0.46,
+              -0.20
             );
           }
         }
       }
     }
 
-    // 4. Делікатна морозна пара з вихлопу у відсвіті стопів
+    // 4. Легка холодна зимова пара з вихлопу на холостому ходу й старті
     this.exhaustTimer += dt;
-    if (this.exhaustTimer >= 0.11 && tailR && car.speedKmh < 48) {
+    if (this.exhaustTimer >= 0.16 && tailR && car.speedKmh < 38) {
       this.exhaustTimer = 0;
       this.spawnMist(
-        tailR.x + backX * 0.24,
-        tailR.y - 0.18,
-        tailR.z + backZ * 0.24,
-        backX * 0.9 + (Math.random() - 0.5) * 0.30 + car.vx * 0.45,
-        0.24 + Math.random() * 0.22,
-        backZ * 0.9 + (Math.random() - 0.5) * 0.30 + car.vz * 0.45,
-        0x78282c,
-        0.34,
-        1.05,
-        0.46,
-        -0.30
+        tailR.x + backX * 0.22,
+        tailR.y - 0.14,
+        tailR.z + backZ * 0.22,
+        backX * 0.75 + (Math.random() - 0.5) * 0.24 + car.vx * 0.45,
+        0.20 + Math.random() * 0.18,
+        backZ * 0.75 + (Math.random() - 0.5) * 0.24 + car.vz * 0.45,
+        0xc4dfd2,
+        0.26,
+        0.82,
+        0.42,
+        -0.25
       );
-      if ((car.spec.id === 'charger' || car.spec.id === 'r34') && tailL) {
-        this.spawnMist(
-          tailL.x + backX * 0.24,
-          tailL.y - 0.18,
-          tailL.z + backZ * 0.24,
-          backX * 0.9 + (Math.random() - 0.5) * 0.30 + car.vx * 0.45,
-          0.24 + Math.random() * 0.22,
-          backZ * 0.9 + (Math.random() - 0.5) * 0.30 + car.vz * 0.45,
-          0x78282c,
-          0.34,
-          1.05,
-          0.46,
-          -0.30
-        );
-      }
     }
 
     let mistsDirty = false;

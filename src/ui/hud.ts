@@ -958,7 +958,7 @@ export class GameHud {
 
     this.cameraBtnEl.textContent =
       camMode === 'aerial'
-        ? '[C] КАМЕРА: НІЧНИЙ ДРОН'
+        ? '[C] КАМЕРА: ДІОРАМА'
         : camMode === 'offroad'
           ? '[C] КАМЕРА: КОЛІЯ'
           : '[C] КАМЕРА: ДРАЙВ';
@@ -983,14 +983,14 @@ export class GameHud {
     );
 
     if (car.dominantBiome === 'swamp_mud') {
-      this.terrainReadoutEl.textContent = `БОЛОТО · КОЛІЯ ${rutCm} СМ · ГЛИНА ${mudPct}%`;
+      this.terrainReadoutEl.textContent = `СКЛАДСЬКЕ ДЕПО · БОЛОТО ${rutCm} СМ · ГЛИНА ${mudPct}%`;
     } else if (car.dominantBiome === 'snow_verge') {
-      this.terrainReadoutEl.textContent = `СНІГ · КОЛІЯ ${rutCm} СМ · НАЛИПАННЯ ${snowPct}%`;
+      this.terrainReadoutEl.textContent = `ЗАСНІЖЕНИЙ ПРОВУЛОК · КОЛІЯ ${rutCm} СМ · СНІГ ${snowPct}%`;
     } else {
       this.terrainReadoutEl.textContent =
         mudPct > 8 || snowPct > 8
-          ? `ШОСЕ · ОЧИЩЕННЯ ШИН (${Math.max(mudPct, snowPct)}%)`
-          : 'ГІРСЬКЕ ШОСЕ · ЧИСТИЙ АСФАЛЬТ';
+          ? `ЗИМОВА ВУЛИЦЯ · ОЧИЩЕННЯ ШИН (${Math.max(mudPct, snowPct)}%)`
+          : 'ЗИМОВА ВУЛИЦЯ · МОКРИЙ АСФАЛЬТ І КАША';
     }
 
     this.scoreEl.textContent = car.totalScore.toLocaleString('uk-UA');
