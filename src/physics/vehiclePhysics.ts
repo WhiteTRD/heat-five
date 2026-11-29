@@ -101,7 +101,12 @@ export class VehiclePhysics {
   public bodyRoll = 0;
   public bodyPitch = 0;
   public bodyHeave = 0;
+  public suspensionThump = 0;
+  private rollVel = 0;
+  private pitchVel = 0;
   private heaveVel = 0;
+  private prevCornerY: [number, number, number, number] = [0, 0, 0, 0];
+  private cornersInitialized = false;
   private prevForwardSpeed = 0;
   private prevLateralSpeed = 0;
 
@@ -186,7 +191,11 @@ export class VehiclePhysics {
     this.bodyRoll = 0;
     this.bodyPitch = 0;
     this.bodyHeave = 0;
+    this.suspensionThump = 0;
+    this.rollVel = 0;
+    this.pitchVel = 0;
     this.heaveVel = 0;
+    this.cornersInitialized = false;
     for (let i = 0; i < 4; i++) {
       this.wheels[i].sinkDepth = 0.03;
       this.wheels[i].mudCoat = 0;
@@ -215,6 +224,7 @@ export class VehiclePhysics {
     this.justShifted = false;
     this.justTriggeredFlutter = false;
     this.justLanded = false;
+    this.suspensionThump = Math.max(0, this.suspensionThump - dt * 6.0);
     if (this.backfireTimer > 0) this.backfireTimer = Math.max(0, this.backfireTimer - dt);
     if (this.flutterCooldown > 0) this.flutterCooldown = Math.max(0, this.flutterCooldown - dt);
 
@@ -632,9 +642,28 @@ export class VehiclePhysics {
       terrainSlopeRoll = Math.atan2((hFL + hRL) * 0.5 - (hFR + hRR) * 0.5, halfTrack * 2.0);
 
       const cornerHeights = [hFL, hFR, hRL, hRR];
+      if (!this.cornersInitialized) {
+        for (let i = 0; i < 4; i++) this.prevCornerY[i] = cornerHeights[i];
+        this.cornersInitialized = true;
+      }
+
+      // Справжній 4-точковий гідро-відбій: коли ОДНЕ колесо заскакує на 11-см бетонний бордюр чи у колію,
+      // кузов отримує живий асиметричний імпульс у крен, тангаж та вертикальне гойдання + м'який звук «тук»!
       for (let i = 0; i < 4; i++) {
-        const targetOff = Math.max(-0.075, Math.min(0.075, cornerHeights[i] - groundHeightUnderCar));
-        this.wheels[i].suspOffset += (targetOff - this.wheels[i].suspOffset) * Math.min(1, dt * 14);
+        const targetOff = Math.max(-0.085, Math.min(0.085, cornerHeights[i] - groundHeightUnderCar));
+        this.wheels[i].suspOffset += (targetOff - this.wheels[i].suspOffset) * Math.min(1, dt * 16);
+
+        const dy = cornerHeights[i] - this.prevCornerY[i];
+        this.prevCornerY[i] = cornerHeights[i];
+        if (!this.isAirborne && Math.abs(dy) > 0.012 && speed > 0.6) {
+          const bump = Math.max(-0.08, Math.min(0.08, dy));
+          const sideSign = i === 1 || i === 3 ? 1.0 : -1.0; // Праве підскочило -> +roll, ліве -> -roll
+          const endSign = i < 2 ? 1.0 : -1.0;               // Переднє підскочило -> +pitch (ніс вгору)
+          this.heaveVel += bump * 3.8;
+          this.rollVel += sideSign * bump * 4.6;
+          this.pitchVel += endSign * bump * 3.6;
+          this.suspensionThump = Math.max(this.suspensionThump, Math.min(1.0, Math.abs(bump) * 14.0));
+        }
       }
     }
 
@@ -731,21 +760,32 @@ export class VehiclePhysics {
       }
     }
 
+    // СПРАВЖНЯ ДВОХПОРЯДКОВА ПРУЖИННА ПІДВІСКА СЕДАНА '94 (виразне присідання на газу, клювок при гальмуванні та крен у заносі!)
     const rollScale = 1.0 / susp.rollStiffness;
-    const dynRoll = Math.max(-0.10, Math.min(0.10, (-newVLateral * 0.009 - curLatG * 0.0012) * rollScale));
-    const dynPitch = Math.max(-0.065, Math.min(0.065, realLongG * 0.0024 * rollScale));
+    const centripetalG = newVForward * this.yawRate;
+    const dynRoll = Math.max(
+      -0.135,
+      Math.min(0.135, (-centripetalG * 0.0085 - newVLateral * 0.012 - curLatG * 0.0018) * rollScale)
+    );
+    const dynPitch = Math.max(-0.095, Math.min(0.085, realLongG * 0.0058 * rollScale));
 
-    const targetRoll = this.isAirborne ? this.bodyRoll * 0.96 : terrainSlopeRoll * 0.80 + dynRoll;
+    const targetRoll = this.isAirborne ? 0 : terrainSlopeRoll * 0.85 + dynRoll;
     const targetPitch = this.isAirborne
       ? Math.max(-0.22, Math.min(0.22, -this.vy * 0.02))
-      : -terrainSlopePitch * 0.80 + dynPitch;
+      : -terrainSlopePitch * 0.85 + dynPitch;
 
-    this.bodyRoll += (targetRoll - this.bodyRoll) * Math.min(1, dt * 10);
-    this.bodyPitch += (targetPitch - this.bodyPitch) * Math.min(1, dt * 10);
+    // Пружне коливання (omega ~ 8.6 rad/s, помірне демпфування -> живий погойд кузова після перекладки керма й зупинки!)
+    const rollSpring = (targetRoll - this.bodyRoll) * 74.0 - this.rollVel * 8.4;
+    this.rollVel += rollSpring * dt;
+    this.bodyRoll = Math.max(-0.18, Math.min(0.18, this.bodyRoll + this.rollVel * dt));
 
-    const springForce = -this.bodyHeave * 85.0 - this.heaveVel * 13.5;
+    const pitchSpring = (targetPitch - this.bodyPitch) * 68.0 - this.pitchVel * 8.2;
+    this.pitchVel += pitchSpring * dt;
+    this.bodyPitch = Math.max(-0.14, Math.min(0.14, this.bodyPitch + this.pitchVel * dt));
+
+    const springForce = -this.bodyHeave * 78.0 - this.heaveVel * 9.8;
     this.heaveVel += springForce * dt;
-    this.bodyHeave += this.heaveVel * dt;
+    this.bodyHeave = Math.max(-0.09, Math.min(0.12, this.bodyHeave + this.heaveVel * dt));
 
     if (
       !Number.isFinite(this.x) ||

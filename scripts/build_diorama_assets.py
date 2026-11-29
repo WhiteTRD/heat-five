@@ -2,397 +2,925 @@ import bpy
 import bmesh
 import math
 import os
-from mathutils import Vector, Matrix
+import tempfile
+import numpy as np
+from mathutils import Vector, Euler
 
 OUT_DIR = "/Users/apple/.gemini/antigravity/scratch/heat-five/public/assets/diorama"
 os.makedirs(OUT_DIR, exist_ok=True)
+TMP_TEX_DIR = tempfile.mkdtemp(prefix="diorama_tex_")
 
 
 def clear_scene():
-    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.ops.object.select_all(action='SELECT')
+    bpy.ops.object.delete(use_global=False)
+    for block in list(bpy.data.meshes):
+        bpy.data.meshes.remove(block)
+    for block in list(bpy.data.materials):
+        bpy.data.materials.remove(block)
+    for block in list(bpy.data.images):
+        bpy.data.images.remove(block)
+    for block in list(bpy.data.curves):
+        bpy.data.curves.remove(block)
 
 
-def make_mat(name, hex_rgb, roughness=0.82, metallic=0.04, emission_hex=None, emission_strength=0.0):
+def srgb_hex_to_rgb01(hex_val):
+    r = ((hex_val >> 16) & 255) / 255.0
+    g = ((hex_val >> 8) & 255) / 255.0
+    b = (hex_val & 255) / 255.0
+    return np.array([r, g, b], dtype=np.float32)
+
+
+def srgb_to_linear_scalar(c):
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def hex_to_linear_rgba(hex_val, alpha=1.0):
+    r = srgb_to_linear_scalar(((hex_val >> 16) & 255) / 255.0)
+    g = srgb_to_linear_scalar(((hex_val >> 8) & 255) / 255.0)
+    b = srgb_to_linear_scalar((hex_val & 255) / 255.0)
+    return (r, g, b, alpha)
+
+
+def make_mat(name, hex_val, roughness=0.82, metallic=0.04, emission_hex=None, emission_strength=0.0):
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
     bsdf = mat.node_tree.nodes.get("Principled BSDF")
-    if bsdf is None:
-        bsdf = mat.node_tree.nodes.new("ShaderNodeBsdfPrincipled")
-
-    def srgb_to_lin(c):
-        return ((c + 0.055) / 1.055) ** 2.4 if c > 0.04045 else c / 12.92
-
-    r = srgb_to_lin(((hex_rgb >> 16) & 255) / 255.0)
-    g = srgb_to_lin(((hex_rgb >> 8) & 255) / 255.0)
-    b = srgb_to_lin((hex_rgb & 255) / 255.0)
-
-    bsdf.inputs["Base Color"].default_value = (r, g, b, 1.0)
+    bsdf.inputs["Base Color"].default_value = hex_to_linear_rgba(hex_val)
     bsdf.inputs["Roughness"].default_value = roughness
     bsdf.inputs["Metallic"].default_value = metallic
-
     if emission_hex is not None and emission_strength > 0:
-        er = srgb_to_lin(((emission_hex >> 16) & 255) / 255.0)
-        eg = srgb_to_lin(((emission_hex >> 8) & 255) / 255.0)
-        eb = srgb_to_lin((emission_hex & 255) / 255.0)
-        if "Emission Color" in bsdf.inputs:
-            bsdf.inputs["Emission Color"].default_value = (er, eg, eb, 1.0)
-        if "Emission Strength" in bsdf.inputs:
-            bsdf.inputs["Emission Strength"].default_value = emission_strength
+        bsdf.inputs["Emission Color"].default_value = hex_to_linear_rgba(emission_hex)
+        bsdf.inputs["Emission Strength"].default_value = emission_strength
     return mat
 
 
-def add_box(name, size_xyz, loc_xyz, mat, bevel=0.02, segs=2, rot_xyz=(0, 0, 0), parent=None):
+def save_np_image(name, arr_rgb_or_gray, is_data=False):
+    """Saves a float32 [0..1] (H, W, 3) or (H, W) array (row 0 = bottom V=0!) to a PNG and loads into bpy.data.images."""
+    h, w = arr_rgb_or_gray.shape[:2]
+    rgba = np.ones((h, w, 4), dtype=np.float32)
+    if arr_rgb_or_gray.ndim == 2:
+        rgba[:, :, 0] = arr_rgb_or_gray
+        rgba[:, :, 1] = arr_rgb_or_gray
+        rgba[:, :, 2] = arr_rgb_or_gray
+    else:
+        rgba[:, :, :3] = np.clip(arr_rgb_or_gray, 0.0, 1.0)
+
+    img = bpy.data.images.new(name=name, width=w, height=h, alpha=False, is_data=is_data)
+    img.colorspace_settings.name = 'Non-Color' if is_data else 'sRGB'
+    img.pixels.foreach_set(rgba.ravel())
+    filepath = os.path.join(TMP_TEX_DIR, f"{name}.png")
+    img.filepath_raw = filepath
+    img.file_format = 'PNG'
+    img.save()
+    return img
+
+
+def make_textured_vehicle_mat(name, base_img, rough_img, emis_img=None, metallic=0.04):
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+    bsdf.inputs["Metallic"].default_value = metallic
+
+    tex_base = nt.nodes.new("ShaderNodeTexImage")
+    tex_base.image = base_img
+    tex_base.interpolation = 'Linear'
+    nt.links.new(tex_base.outputs["Color"], bsdf.inputs["Base Color"])
+
+    tex_rough = nt.nodes.new("ShaderNodeTexImage")
+    tex_rough.image = rough_img
+    tex_rough.interpolation = 'Linear'
+    nt.links.new(tex_rough.outputs["Color"], bsdf.inputs["Roughness"])
+
+    if emis_img is not None:
+        tex_emis = nt.nodes.new("ShaderNodeTexImage")
+        tex_emis.image = emis_img
+        tex_emis.interpolation = 'Linear'
+        nt.links.new(tex_emis.outputs["Color"], bsdf.inputs["Emission Color"])
+        bsdf.inputs["Emission Strength"].default_value = 1.6
+    return mat
+
+
+# ==============================================================================
+# ANTI-ALIASED 2D SDF PAINTER HELPERS (FOR RAZOR-SHARP 2048x2048 CAR TEXTURES!)
+# ==============================================================================
+def aa_step(dist, px_size):
+    return np.clip(0.5 - dist / max(1e-5, px_size * 1.25), 0.0, 1.0)
+
+
+def sdf_rrect(px, py, cx, cy, hx, hy, r):
+    dx = np.abs(px - cx) - (hx - r)
+    dy = np.abs(py - cy) - (hy - r)
+    outside = np.hypot(np.maximum(dx, 0.0), np.maximum(dy, 0.0))
+    inside = np.minimum(np.maximum(dx, dy), 0.0)
+    return outside + inside - r
+
+
+def sdf_trapezoid_y(px, py, y0, y1, hw0, hw1, r=0.0):
+    """Symmetric X-centered trapezoid from y0 (half-width hw0) to y1 (half-width hw1)."""
+    yc = 0.5 * (y0 + y1)
+    hy = 0.5 * abs(y1 - y0)
+    t = np.clip((py - y0) / max(1e-5, y1 - y0), 0.0, 1.0)
+    hw = hw0 + (hw1 - hw0) * t
+    dx = np.abs(px) - (hw - r)
+    dy = np.abs(py - yc) - (hy - r)
+    outside = np.hypot(np.maximum(dx, 0.0), np.maximum(dy, 0.0))
+    inside = np.minimum(np.maximum(dx, dy), 0.0)
+    return outside + inside - r
+
+
+def sdf_quad_side_window(py, pz, y_front_bot, y_front_top, y_rear_top, y_rear_bot, z_bot, z_top, r=0.025):
+    """Sloped side-window greenhouse polygon in (y, z) profile space!"""
+    t_z = np.clip((pz - z_bot) / max(1e-5, z_top - z_bot), 0.0, 1.0)
+    y_min = y_front_bot + (y_front_top - y_front_bot) * t_z
+    y_max = y_rear_bot + (y_rear_top - y_rear_bot) * t_z
+    yc = 0.5 * (y_min + y_max)
+    hy = 0.5 * np.maximum(0.02, y_max - y_min)
+    zc = 0.5 * (z_bot + z_top)
+    hz = 0.5 * (z_top - z_bot)
+    dy = (np.abs(py - yc) - (hy - r)) * 0.86
+    dz = np.abs(pz - zc) - (hz - r)
+    return np.hypot(np.maximum(dy, 0.0), np.maximum(dz, 0.0)) + np.minimum(np.maximum(dy, dz), 0.0) - r
+
+
+def sdf_segment(px, py, x0, y0, x1, y1):
+    vx, vy = x1 - x0, y1 - y0
+    wx, wy = px - x0, py - y0
+    t = np.clip((wx * vx + wy * vy) / max(1e-6, vx * vx + vy * vy), 0.0, 1.0)
+    return np.hypot(wx - t * vx, wy - t * vy)
+
+
+def blend_layer(canvas, color, mask):
+    m = mask[..., None] if canvas.ndim == 3 else mask
+    return canvas * (1.0 - m) + color * m
+
+
+# ==============================================================================
+# GEOMETRY HELPERS
+# ==============================================================================
+def finalize_bmesh(name, bm, mat, bevel=0.015, segs=2, smooth=True, parent=None):
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     mesh = bpy.data.meshes.new(name + "_mesh")
+    bm.to_mesh(mesh)
+    bm.free()
+
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.collection.objects.link(obj)
+    obj.data.materials.append(mat)
+    if parent:
+        obj.parent = parent
 
+    if bevel > 0:
+        bev = obj.modifiers.new(name="Bevel", type='BEVEL')
+        bev.width = bevel
+        bev.segments = segs
+        bev.limit_method = 'ANGLE'
+        bev.angle_limit = math.radians(32)
+        bev.harden_normals = False
+
+    bpy.context.view_layer.objects.active = obj
+    obj.select_set(True)
+    bpy.ops.object.modifier_apply_as_shapekey if False else None
+    for mod in list(obj.modifiers):
+        bpy.ops.object.modifier_apply(modifier=mod.name)
+    if smooth:
+        bpy.ops.object.shade_smooth()
+    obj.select_set(False)
+    return obj
+
+
+def add_box(name, size, loc, mat, bevel=0.015, segs=2, rot_xyz=(0, 0, 0), parent=None):
     bm = bmesh.new()
     bmesh.ops.create_cube(bm, size=1.0)
-    bmesh.ops.scale(bm, vec=size_xyz, verts=bm.verts)
-    if bevel > 0:
-        bmesh.ops.bevel(
-            bm,
-            geom=list(bm.edges),
-            offset=bevel,
-            segments=segs,
-            profile=0.5,
-            affect='EDGES',
-        )
-    bm.to_mesh(mesh)
-    bm.free()
-
-    obj.location = loc_xyz
-    obj.rotation_euler = rot_xyz
-    obj.data.materials.append(mat)
-    if parent is not None:
-        obj.parent = parent
-    return obj
+    bmesh.ops.scale(bm, vec=size, verts=bm.verts)
+    if any(abs(a) > 1e-5 for a in rot_xyz):
+        bmesh.ops.rotate(bm, cent=(0, 0, 0), matrix=Euler(rot_xyz, 'XYZ').to_matrix(), verts=bm.verts)
+    bmesh.ops.translate(bm, vec=loc, verts=bm.verts)
+    return finalize_bmesh(name, bm, mat, bevel=bevel, segs=segs, parent=parent)
 
 
-def add_cyl(name, rad1, rad2, depth, verts_n, loc_xyz, mat, rot_xyz=(0, 0, 0), bevel=0.008, parent=None):
-    mesh = bpy.data.meshes.new(name + "_mesh")
-    obj = bpy.data.objects.new(name, mesh)
-    bpy.context.collection.objects.link(obj)
-
+def add_cyl(name, rad_bot, rad_top, depth, segs_circle, loc, mat, rot_xyz=(0, 0, 0), bevel=0.01, parent=None):
     bm = bmesh.new()
     bmesh.ops.create_cone(
-        bm,
-        cap_ends=True,
-        cap_tris=False,
-        segments=verts_n,
-        radius1=rad1,
-        radius2=rad2,
-        depth=depth,
+        bm, cap_ends=True, cap_tris=False, segments=segs_circle,
+        radius1=rad_bot, radius2=rad_top, depth=depth
     )
-    if bevel > 0:
-        end_edges = [e for e in bm.edges if abs(e.verts[0].co.z - e.verts[1].co.z) < 1e-4]
-        if end_edges:
-            bmesh.ops.bevel(bm, geom=end_edges, offset=bevel, segments=2, profile=0.5, affect='EDGES')
-    bm.to_mesh(mesh)
-    bm.free()
-
-    obj.location = loc_xyz
-    obj.rotation_euler = rot_xyz
-    obj.data.materials.append(mat)
-    if parent is not None:
-        obj.parent = parent
-    return obj
+    if any(abs(a) > 1e-5 for a in rot_xyz):
+        bmesh.ops.rotate(bm, cent=(0, 0, 0), matrix=Euler(rot_xyz, 'XYZ').to_matrix(), verts=bm.verts)
+    bmesh.ops.translate(bm, vec=loc, verts=bm.verts)
+    return finalize_bmesh(name, bm, mat, bevel=bevel, segs=2, parent=parent)
 
 
-def build_lofted_prism(name, stations, mat, bevel=0.022, parent=None):
-    """
-    stations: list of (y_blender, half_w_bot, half_w_top, z_bot, z_top)
-    Note: In Blender, -Y exports to glTF -Z (forward), +Z exports to glTF +Y (up), +X exports to glTF +X (right)!
-    """
-    mesh = bpy.data.meshes.new(name + "_mesh")
-    obj = bpy.data.objects.new(name, mesh)
-    bpy.context.collection.objects.link(obj)
-
-    bm = bmesh.new()
-    rings = []
-    for (yb, hwb, hwt, zb, zt) in stations:
-        v0 = bm.verts.new((-hwb, yb, zb))
-        v1 = bm.verts.new((hwb, yb, zb))
-        v2 = bm.verts.new((hwt, yb, zt))
-        v3 = bm.verts.new((-hwt, yb, zt))
-        rings.append((v0, v1, v2, v3))
-
-    for i in range(len(rings) - 1):
-        a0, a1, a2, a3 = rings[i]
-        b0, b1, b2, b3 = rings[i + 1]
-        bm.faces.new((a0, b0, b1, a1))  # bottom
-        bm.faces.new((a1, b1, b2, a2))  # right
-        bm.faces.new((a2, b2, b3, a3))  # top
-        bm.faces.new((a3, b3, b0, a0))  # left
-
-    # Cap front & back
-    f0, f1, f2, f3 = rings[0]
-    bm.faces.new((f0, f1, f2, f3))
-    r0, r1, r2, r3 = rings[-1]
-    bm.faces.new((r3, r2, r1, r0))
-
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    if bevel > 0:
-        sharp_edges = [e for e in bm.edges if e.calc_face_angle(0.0) > 0.38]
-        if sharp_edges:
-            bmesh.ops.bevel(bm, geom=sharp_edges, offset=bevel, segments=2, profile=0.55, affect='EDGES')
-
-    bm.to_mesh(mesh)
-    bm.free()
-    obj.data.materials.append(mat)
-    if parent is not None:
-        obj.parent = parent
-    return obj
-
-
-def build_wheel_group(prefix, x_pos, y_pos, radius, width, mat_tire, mat_rim, mat_hub, root):
-    grp = bpy.data.objects.new(prefix, None)
-    grp.location = (x_pos, y_pos, radius)
+def build_wheel_group(name, x, y, z, radius, width, mat_tire, mat_rim, mat_hub, parent):
+    """Deep grounded tire + subtle concave dish alloy rim so wheels never look like bright flat toys!"""
+    grp = bpy.data.objects.new(name, None)
+    grp.location = (x, y, z)
     bpy.context.collection.objects.link(grp)
-    grp.parent = root
+    grp.parent = parent
 
-    sign = 1.0 if x_pos > 0 else -1.0
-    add_cyl(f"{prefix}_tire", radius, radius, width, 24, (0, 0, 0), mat_tire, rot_xyz=(0, math.pi * 0.5, 0), bevel=0.022, parent=grp)
-    add_cyl(f"{prefix}_rim", radius * 0.64, radius * 0.64, width * 1.03, 18, (0, 0, 0), mat_rim, rot_xyz=(0, math.pi * 0.5, 0), bevel=0.01, parent=grp)
-    add_cyl(f"{prefix}_dish", radius * 0.50, radius * 0.50, width * 1.06, 16, (sign * 0.005, 0, 0), mat_tire, rot_xyz=(0, math.pi * 0.5, 0), bevel=0.005, parent=grp)
-    for s in range(5):
-        ang = (s / 5.0) * math.pi * 2.0
-        cy = math.cos(ang) * radius * 0.28
-        cz = math.sin(ang) * radius * 0.28
-        add_box(f"{prefix}_spoke_{s}", (0.03, 0.055, radius * 0.52), (sign * width * 0.49, cy, cz), mat_rim, bevel=0.006, rot_xyz=(ang, 0, 0), parent=grp)
-    add_cyl(f"{prefix}_cap", radius * 0.17, radius * 0.17, 0.04, 14, (sign * width * 0.51, 0, 0), mat_hub, rot_xyz=(0, math.pi * 0.5, 0), bevel=0.006, parent=grp)
+    out_sign = -1.0 if x < 0 else 1.0
+    add_cyl(f"{name}_tire", radius, radius, width, 28, (0, 0, 0), mat_tire, rot_xyz=(0, math.pi * 0.5, 0), bevel=0.032, parent=grp)
+    add_cyl(f"{name}_well_shadow", radius * 0.68, radius * 0.68, width * 1.02, 24, (0, 0, 0), mat_hub, rot_xyz=(0, math.pi * 0.5, 0), bevel=0.006, parent=grp)
+    add_cyl(f"{name}_rim_lip", radius * 0.61, radius * 0.56, 0.04, 24, (out_sign * (width * 0.44), 0, 0), mat_rim, rot_xyz=(0, math.pi * 0.5, 0), bevel=0.008, parent=grp)
+    add_cyl(f"{name}_cap", radius * 0.24, radius * 0.22, 0.045, 16, (out_sign * (width * 0.46), 0, 0), mat_rim, rot_xyz=(0, math.pi * 0.5, 0), bevel=0.006, parent=grp)
+    for k in range(5):
+        ang = k * (2.0 * math.pi / 5.0)
+        sy = math.cos(ang) * radius * 0.36
+        sz = math.sin(ang) * radius * 0.36
+        add_box(f"{name}_sp_{k}", (0.025, radius * 0.34, 0.046), (out_sign * (width * 0.45), sy, sz), mat_rim, bevel=0.004, rot_xyz=(-ang, 0, 0), parent=grp)
     return grp
 
 
-def export_glb(filepath):
-    bpy.ops.export_scene.gltf(
-        filepath=filepath,
-        export_format='GLB',
-        export_apply=True,
-        export_yup=True,
-        export_materials='EXPORT',
+def assign_quadrant_vehicle_uvs(obj, x_max, y_min, y_max, z_min, z_max, top_nz_thresh=0.38):
+    """
+    Maps a single continuous manifold vehicle hull into 4 non-overlapping 2048x2048 quadrants:
+      Q_TOP   (u: 0.03..0.47, v: 0.53..0.97) -> faces with n.z >= top_nz_thresh (hood, windshield, roof, rear glass, trunk!)
+      Q_LEFT  (u: 0.53..0.97, v: 0.53..0.97) -> faces with n.x > 0 (driver side in Three.js after 180 deg Y flip!)
+      Q_RIGHT (u: 0.03..0.47, v: 0.03..0.47) -> faces with n.x < 0 (passenger side)
+      Q_ENDS  (u: 0.53..0.97, v: 0.03..0.47) -> front grille/lights (v: 0.26..0.47), rear lights/plate (v: 0.03..0.24)
+    """
+    mesh = obj.data
+    uv_layer = mesh.uv_layers.new(name="UVMap") if not mesh.uv_layers else mesh.uv_layers[0]
+
+    for poly in mesh.polygons:
+        n = poly.normal
+        # Check face center too so underbody goes cleanly to a dark corner
+        c = poly.center
+        if n.z < -0.55:
+            for li in poly.loop_indices:
+                uv_layer.data[li].uv = (0.98, 0.02)
+            continue
+
+        if n.z >= top_nz_thresh and abs(n.x) < 0.55 and c.z > (z_min + 0.32):
+            for li in poly.loop_indices:
+                v = mesh.vertices[mesh.loops[li].vertex_index].co
+                tx = np.clip((v.x + x_max) / (2.0 * x_max), 0.0, 1.0)
+                ty = np.clip((v.y - y_min) / (y_max - y_min), 0.0, 1.0)
+                uv_layer.data[li].uv = (0.03 + tx * 0.44, 0.53 + ty * 0.44)
+        elif abs(n.x) >= abs(n.y) * 0.78:
+            is_driver = n.x >= 0.0
+            u0 = 0.53 if is_driver else 0.03
+            v0 = 0.53 if is_driver else 0.03
+            for li in poly.loop_indices:
+                v = mesh.vertices[mesh.loops[li].vertex_index].co
+                ty = np.clip((v.y - y_min) / (y_max - y_min), 0.0, 1.0)
+                tz = np.clip((v.z - z_min) / (z_max - z_min), 0.0, 1.0)
+                uv_layer.data[li].uv = (u0 + ty * 0.44, v0 + tz * 0.44)
+        else:
+            is_front = n.y < 0.0
+            v_start = 0.26 if is_front else 0.03
+            for li in poly.loop_indices:
+                v = mesh.vertices[mesh.loops[li].vertex_index].co
+                tx = np.clip((v.x + x_max) / (2.0 * x_max), 0.0, 1.0)
+                tz = np.clip((v.z - z_min) / max(0.4, (z_max - z_min) * 0.65), 0.0, 1.0)
+                uv_layer.data[li].uv = (0.53 + tx * 0.44, v_start + tz * 0.20)
+
+
+# ==============================================================================
+# 1. SEAMLESS SINGLE-SHELL 1994 SEDAN + 2048x2048 ANTI-ALIASED TEXTURE ATLAS
+# ==============================================================================
+def generate_sedan_textures():
+    S = 2048
+    # White neutral paint (#FFFDF6) so Three.js bodyPaint color tint (#FAF3BF or Garage swatches!) works cleanly!
+    c_paint = srgb_hex_to_rgb01(0xFFFDF5)
+    c_seam = srgb_hex_to_rgb01(0x525E5B)
+    c_trim = srgb_hex_to_rgb01(0x142226)
+    c_under = srgb_hex_to_rgb01(0x0D171A)
+    c_glass_dark = srgb_hex_to_rgb01(0x0E2128)
+    c_glass_sky = srgb_hex_to_rgb01(0x284D54)
+    c_dash = srgb_hex_to_rgb01(0x1B3238)
+    c_warm_int = srgb_hex_to_rgb01(0xE8863E)
+    c_head_lens = srgb_hex_to_rgb01(0xF7F3DC)
+    c_amber = srgb_hex_to_rgb01(0xE88B25)
+    c_tail_red = srgb_hex_to_rgb01(0xB82D22)
+    c_plate = srgb_hex_to_rgb01(0xD8DDD4)
+
+    base = np.broadcast_to(c_paint, (S, S, 3)).copy()
+    rough = np.full((S, S), 0.68, dtype=np.float32)
+    emis = np.zeros((S, S, 3), dtype=np.float32)
+
+    # Dark underbody corner patch (0.94..1.0, 0.0..0.06)
+    base[0:140, 1900:2048] = c_under
+    rough[0:140, 1900:2048] = 0.95
+
+    x_max = 0.93
+    y_min, y_max = -2.40, 2.40
+    z_min, z_max = 0.20, 1.40
+
+    # Helper to get pixel grids for a quadrant [u0..u0+0.44, v0..v0+0.44]
+    def quad_slice(u0, v0):
+        ix0, ix1 = int(u0 * S) - 24, int((u0 + 0.44) * S) + 24
+        iy0, iy1 = int(v0 * S) - 24, int((v0 + 0.44) * S) + 24
+        ix0, ix1 = max(0, ix0), min(S, ix1)
+        iy0, iy1 = max(0, iy0), min(S, iy1)
+        us = (np.arange(ix0, ix1, dtype=np.float32) + 0.5) / S
+        vs = (np.arange(iy0, iy1, dtype=np.float32) + 0.5) / S
+        U, V = np.meshgrid(us, vs)
+        tu = (U - u0) / 0.44
+        tv = (V - v0) / 0.44
+        return slice(iy0, iy1), slice(ix0, ix1), tu, tv
+
+    # --------------------------------------------------------------------------
+    # Q1: TOP VIEW (Hood, Windshield + Interior, Roof + Sunroof, Rear Window, Trunk)
+    # --------------------------------------------------------------------------
+    sy, sx, tu, tv = quad_slice(0.03, 0.53)
+    X = (tu * 2.0 - 1.0) * x_max
+    Y = y_min + tv * (y_max - y_min)
+    px_m = (2.0 * x_max) / (0.44 * S)
+    sub_b = base[sy, sx]
+    sub_r = rough[sy, sx]
+
+    # Subtle hood shutline seam (curved trapezoid from y = -2.26 to -0.82)
+    d_hood = np.abs(sdf_trapezoid_y(X, Y, -2.25, -0.83, 0.56, 0.76, r=0.05)) - 0.007
+    m_hood_seam = aa_step(d_hood, px_m) * (Y < -0.80)
+    sub_b = blend_layer(sub_b, c_seam, m_hood_seam * 0.72)
+
+    # Trunk deck shutline seam (y = 1.16 to 2.28)
+    d_trunk = np.abs(sdf_trapezoid_y(X, Y, 1.18, 2.28, 0.72, 0.63, r=0.05)) - 0.007
+    m_trunk_seam = aa_step(d_trunk, px_m) * (Y > 1.15)
+    sub_b = blend_layer(sub_b, c_seam, m_trunk_seam * 0.70)
+
+    # Black cowl vent grille ahead of windshield (y = -0.83 .. -0.76)
+    d_cowl = sdf_rrect(X, Y, 0.0, -0.80, 0.69, 0.032, 0.015)
+    m_cowl = aa_step(d_cowl, px_m)
+    sub_b = blend_layer(sub_b, c_trim, m_cowl)
+    sub_r = sub_r * (1.0 - m_cowl) + 0.90 * m_cowl
+
+    # WINDSHIELD (y = -0.76 .. -0.27, hw0 = 0.73 -> hw1 = 0.63, crisp rounded corners + seal!)
+    d_ws_outer = sdf_trapezoid_y(X, Y, -0.76, -0.27, 0.735, 0.635, r=0.045)
+    d_ws_inner = sdf_trapezoid_y(X, Y, -0.742, -0.288, 0.715, 0.615, r=0.038)
+    m_ws_seal = aa_step(d_ws_outer, px_m)
+    m_ws_glass = aa_step(d_ws_inner, px_m)
+
+    # Interior dashboard, steering wheel (driver side X > 0 in Blender -> left side in Three.js!) & diagonal sky sheen!
+    ws_col = np.broadcast_to(c_glass_dark, sub_b.shape).copy()
+    # Dashboard arc at front of cabin
+    d_dash = sdf_trapezoid_y(X, Y, -0.74, -0.53, 0.68, 0.62, r=0.03)
+    ws_col = blend_layer(ws_col, c_dash, aa_step(d_dash, px_m) * 0.78)
+    # Steering wheel ring on camera-facing side (-0.34)
+    d_wheel = np.abs(np.hypot((X + 0.34) * 1.0, (Y + 0.50) * 1.55) - 0.13) - 0.020
+    ws_col = blend_layer(ws_col, srgb_hex_to_rgb01(0x314E55), aa_step(d_wheel, px_m) * 0.85)
+    # Diagonal soft teal sky reflection band across windshield (1:1 like crop_ref_cars.png!)
+    sky_band = np.exp(-(((X * 0.72 + (Y + 0.52) * 1.15) - 0.06) / 0.22) ** 2)
+    ws_col = blend_layer(ws_col, c_glass_sky, sky_band * 0.62)
+    # Twin windshield wiper blades resting near cowl
+    d_wip1 = sdf_segment(X, Y, -0.52, -0.72, -0.02, -0.67) - 0.011
+    d_wip2 = sdf_segment(X, Y, 0.04, -0.72, 0.54, -0.66) - 0.011
+    m_wipers = np.maximum(aa_step(d_wip1, px_m), aa_step(d_wip2, px_m))
+    ws_col = blend_layer(ws_col, c_trim, m_wipers * 0.92)
+
+    sub_b = blend_layer(sub_b, c_trim, m_ws_seal)
+    sub_b = blend_layer(sub_b, ws_col, m_ws_glass)
+    sub_r = sub_r * (1.0 - m_ws_seal) + 0.88 * m_ws_seal
+    sub_r = sub_r * (1.0 - m_ws_glass) + 0.13 * m_ws_glass
+
+    # SIGNATURE RECTANGULAR DARK SUNROOF ON CREAM ROOF (centered at Y = +0.06, width = 0.76m, length = 0.42m!)
+    d_sr_seal = sdf_rrect(X, Y, 0.0, 0.06, 0.39, 0.215, 0.028)
+    d_sr_glass = sdf_rrect(X, Y, 0.0, 0.06, 0.368, 0.193, 0.022)
+    m_sr_seal = aa_step(d_sr_seal, px_m)
+    m_sr_glass = aa_step(d_sr_glass, px_m)
+    sr_col = blend_layer(
+        np.broadcast_to(srgb_hex_to_rgb01(0x0B1A20), sub_b.shape).copy(),
+        srgb_hex_to_rgb01(0x1C3840),
+        np.exp(-(((X * 0.8 + (Y - 0.06) * 1.2) + 0.05) / 0.24) ** 2) * 0.45,
     )
-    print("Exported:", filepath)
+    sub_b = blend_layer(sub_b, c_trim, m_sr_seal)
+    sub_b = blend_layer(sub_b, sr_col, m_sr_glass)
+    sub_r = sub_r * (1.0 - m_sr_seal) + 0.88 * m_sr_seal
+    sub_r = sub_r * (1.0 - m_sr_glass) + 0.14 * m_sr_glass
+
+    # Roof side rain-gutter thin creases
+    for sx_sign in (-1.0, 1.0):
+        d_gutter = sdf_segment(X, Y, sx_sign * 0.625, -0.26, sx_sign * 0.618, 0.68) - 0.006
+        sub_b = blend_layer(sub_b, c_seam, aa_step(d_gutter, px_m) * 0.55)
+
+    # REAR WINDOW + HORIZONTAL DEFROSTER LINES (y = 0.69 .. 1.15, 1:1 like crop_ref_cars.png!)
+    d_rw_seal = sdf_trapezoid_y(X, Y, 0.69, 1.15, 0.615, 0.690, r=0.042)
+    d_rw_glass = sdf_trapezoid_y(X, Y, 0.708, 1.132, 0.595, 0.668, r=0.035)
+    m_rw_seal = aa_step(d_rw_seal, px_m)
+    m_rw_glass = aa_step(d_rw_glass, px_m)
+    rw_col = np.broadcast_to(c_glass_dark, sub_b.shape).copy()
+    rw_sky = np.exp(-(((X - 0.12) * 0.9 + (Y - 0.92) * 0.8) / 0.26) ** 2)
+    rw_col = blend_layer(rw_col, c_glass_sky, rw_sky * 0.52)
+    # Crisp thin rear defroster / louver lines visible in crop_ref_cars.png!
+    for ry_line in (0.78, 0.87, 0.96, 1.05):
+        d_def = np.abs(Y - ry_line) - 0.006
+        rw_col = blend_layer(rw_col, srgb_hex_to_rgb01(0x162C33), aa_step(d_def, px_m) * 0.65)
+    sub_b = blend_layer(sub_b, c_trim, m_rw_seal)
+    sub_b = blend_layer(sub_b, rw_col, m_rw_glass)
+    sub_r = sub_r * (1.0 - m_rw_seal) + 0.88 * m_rw_seal
+    sub_r = sub_r * (1.0 - m_rw_glass) + 0.15 * m_rw_glass
+
+    base[sy, sx] = sub_b
+    rough[sy, sx] = sub_r
+
+    # --------------------------------------------------------------------------
+    # Q2 & Q3: DRIVER & PASSENGER SIDE PROFILES (Flush Windows, Warm Sill, Doors, Rub Strip!)
+    # --------------------------------------------------------------------------
+    for is_driver, (u0, v0) in [(True, (0.53, 0.53)), (False, (0.03, 0.03))]:
+        sy, sx, tu, tv = quad_slice(u0, v0)
+        Y = y_min + tu * (y_max - y_min)
+        Z = z_min + tv * (z_max - z_min)
+        px_m = (y_max - y_min) / (0.44 * S)
+        sub_b = base[sy, sx]
+        sub_r = rough[sy, sx]
+        sub_e = emis[sy, sx]
+
+        # 1-piece side window greenhouse silhouette (A-pillar slope -0.68 -> -0.26, C-pillar slope +0.66 -> +0.96)
+        d_sw_seal = sdf_quad_side_window(Y, Z, -0.67, -0.25, 0.65, 0.94, 0.865, 1.305, r=0.030)
+        d_sw_glass = sdf_quad_side_window(Y, Z, -0.648, -0.268, 0.632, 0.916, 0.882, 1.286, r=0.024)
+        m_sw_seal = aa_step(d_sw_seal, px_m)
+        m_sw_glass = aa_step(d_sw_glass, px_m)
+
+        sw_col = np.broadcast_to(c_glass_dark, sub_b.shape).copy()
+        # Subtle glass highlight near top edge
+        sw_sheen = np.exp(-((Z - 1.18) / 0.11) ** 2) * 0.32
+        sw_col = blend_layer(sw_col, c_glass_sky, sw_sheen)
+
+        # Warm glowing orange armrest / dashboard sill inside front window facing the camera (1:1 like crop_ref_cars.png!)
+        if not is_driver:
+            d_warm = sdf_rrect(Y, Z, -0.34, 0.945, 0.145, 0.042, 0.016)
+            m_warm = aa_step(d_warm, px_m) * m_sw_glass
+            sw_col = blend_layer(sw_col, c_warm_int, m_warm * 0.96)
+            sub_e = blend_layer(sub_e, c_warm_int * 1.15, m_warm)
+
+        # Crisp B-pillar (Y = 0.14) and rear quarter window bar (Y = 0.66) inside the window frame
+        d_bpil = np.abs(Y - 0.14) - 0.034
+        d_qpil = np.abs((Y - 0.65) + (Z - 1.08) * 0.22) - 0.018
+        m_pillars = np.maximum(aa_step(d_bpil, px_m), aa_step(d_qpil, px_m)) * m_sw_seal
+        sw_col = blend_layer(sw_col, c_trim, m_pillars)
+
+        sub_b = blend_layer(sub_b, c_trim, m_sw_seal)
+        sub_b = blend_layer(sub_b, sw_col, m_sw_glass * (1.0 - m_pillars))
+        sub_r = sub_r * (1.0 - m_sw_seal) + 0.88 * m_sw_seal
+        sub_r = sub_r * (1.0 - m_sw_glass * (1.0 - m_pillars)) + 0.14 * (m_sw_glass * (1.0 - m_pillars))
+
+        # Door panel shutlines (front fender/door Y = -0.68, B-line Y = +0.14, rear door dogleg Y = +0.88)
+        d_door1 = sdf_segment(Y, Z, -0.68, 0.30, -0.68, 0.86) - 0.007
+        d_door2 = sdf_segment(Y, Z, 0.14, 0.30, 0.14, 0.86) - 0.007
+        d_door3 = np.minimum(
+            sdf_segment(Y, Z, 0.94, 0.60, 0.94, 0.86),
+            sdf_segment(Y, Z, 0.94, 0.60, 0.80, 0.38)
+        ) - 0.007
+        m_doors = np.maximum(aa_step(d_door1, px_m), np.maximum(aa_step(d_door2, px_m), aa_step(d_door3, px_m)))
+        sub_b = blend_layer(sub_b, c_seam, m_doors * 0.78)
+
+        # Signature 90s black side rub-strip molding + bumper strips (continuous straight line at Z = 0.46!)
+        d_molding = sdf_rrect(Y, Z, 0.02, 0.465, 1.02, 0.024, 0.008)
+        d_fstrip = sdf_rrect(Y, Z, -2.18, 0.435, 0.24, 0.024, 0.008)
+        d_rstrip = sdf_rrect(Y, Z, 2.18, 0.465, 0.24, 0.024, 0.008)
+        m_rub = np.maximum(aa_step(d_molding, px_m), np.maximum(aa_step(d_fstrip, px_m), aa_step(d_rstrip, px_m)))
+        sub_b = blend_layer(sub_b, c_trim, m_rub)
+        sub_r = sub_r * (1.0 - m_rub) + 0.88 * m_rub
+
+        # Dark rocker sill shadow along very bottom (Z < 0.29)
+        m_rocker = aa_step(Z - 0.285, px_m)
+        sub_b = blend_layer(sub_b, c_trim, m_rocker)
+
+        # Flush black door handles (front door Y = -0.02, rear door Y = +0.62, Z = 0.75)
+        d_h1 = sdf_rrect(Y, Z, -0.03, 0.755, 0.072, 0.020, 0.008)
+        d_h2 = sdf_rrect(Y, Z, 0.60, 0.765, 0.072, 0.020, 0.008)
+        m_handles = np.maximum(aa_step(d_h1, px_m), aa_step(d_h2, px_m))
+        sub_b = blend_layer(sub_b, c_trim, m_handles)
+
+        # Wrap-around front amber corner blinker (Y = -2.36 .. -2.08, Z = 0.52 .. 0.64)
+        d_famb_b = sdf_rrect(Y, Z, -2.23, 0.575, 0.135, 0.056, 0.022)
+        d_famb = sdf_rrect(Y, Z, -2.23, 0.575, 0.122, 0.044, 0.018)
+        sub_b = blend_layer(sub_b, c_trim, aa_step(d_famb_b, px_m))
+        m_famb = aa_step(d_famb, px_m)
+        sub_b = blend_layer(sub_b, c_amber, m_famb)
+        sub_r = sub_r * (1.0 - m_famb) + 0.22 * m_famb
+        sub_e = blend_layer(sub_e, c_amber * 0.55, m_famb)
+
+        # Wrap-around rear red/amber corner taillight (Y = +2.16 .. +2.38, Z = 0.58 .. 0.73)
+        d_rtail_b = sdf_rrect(Y, Z, 2.28, 0.655, 0.115, 0.068, 0.020)
+        d_rtail = sdf_rrect(Y, Z, 2.28, 0.655, 0.102, 0.056, 0.016)
+        sub_b = blend_layer(sub_b, c_trim, aa_step(d_rtail_b, px_m))
+        m_rtail = aa_step(d_rtail, px_m)
+        sub_b = blend_layer(sub_b, c_tail_red, m_rtail)
+        sub_r = sub_r * (1.0 - m_rtail) + 0.22 * m_rtail
+        sub_e = blend_layer(sub_e, c_tail_red * 0.45, m_rtail)
+
+        base[sy, sx] = sub_b
+        rough[sy, sx] = sub_r
+        emis[sy, sx] = sub_e
+
+    # --------------------------------------------------------------------------
+    # Q4 TOP HALF: FRONT GRILLE, HEADLIGHTS, BLINKERS & LICENSE PLATE (v: 0.26..0.46)
+    # --------------------------------------------------------------------------
+    ix0, ix1 = int(0.51 * S), int(0.99 * S)
+    iy0, iy1 = int(0.24 * S), int(0.49 * S)
+    us = (np.arange(ix0, ix1, dtype=np.float32) + 0.5) / S
+    vs = (np.arange(iy0, iy1, dtype=np.float32) + 0.5) / S
+    U, V = np.meshgrid(us, vs)
+    X = (((U - 0.53) / 0.44) * 2.0 - 1.0) * x_max
+    Z = z_min + ((V - 0.26) / 0.20) * ((z_max - z_min) * 0.65)
+    px_m = (2.0 * x_max) / (0.44 * S)
+    sub_b = base[iy0:iy1, ix0:ix1]
+    sub_r = rough[iy0:iy1, ix0:ix1]
+    sub_e = emis[iy0:iy1, ix0:ix1]
+
+    # Front black bumper rub strip + lower air intake + license plate
+    m_fstrip = aa_step(sdf_rrect(X, Z, 0.0, 0.435, 0.88, 0.026, 0.01), px_m)
+    m_intake = aa_step(sdf_rrect(X, Z, 0.0, 0.30, 0.56, 0.036, 0.015), px_m)
+    m_fplate_b = aa_step(sdf_rrect(X, Z, 0.0, 0.37, 0.165, 0.055, 0.012), px_m)
+    m_fplate = aa_step(sdf_rrect(X, Z, 0.0, 0.37, 0.150, 0.044, 0.008), px_m)
+    sub_b = blend_layer(sub_b, c_trim, np.maximum(m_fstrip, m_intake))
+    sub_b = blend_layer(sub_b, c_trim, m_fplate_b)
+    sub_b = blend_layer(sub_b, c_plate, m_fplate)
+
+    # Classic '94 slatted center grille (X = -0.34..+0.34, Z = 0.52..0.64)
+    d_grille = sdf_rrect(X, Z, 0.0, 0.575, 0.34, 0.058, 0.024)
+    m_grille = aa_step(d_grille, px_m)
+    sub_b = blend_layer(sub_b, c_trim, m_grille)
+    sub_r = sub_r * (1.0 - m_grille) + 0.85 * m_grille
+
+    # Flush glass headlights + outer amber corner blinkers
+    for sgn in (-1.0, 1.0):
+        d_hl_b = sdf_rrect(X, Z, sgn * 0.53, 0.575, 0.165, 0.055, 0.020)
+        d_hl = sdf_rrect(X, Z, sgn * 0.53, 0.575, 0.150, 0.043, 0.015)
+        sub_b = blend_layer(sub_b, c_trim, aa_step(d_hl_b, px_m))
+        m_hl = aa_step(d_hl, px_m)
+        sub_b = blend_layer(sub_b, c_head_lens, m_hl)
+        sub_r = sub_r * (1.0 - m_hl) + 0.15 * m_hl
+        sub_e = blend_layer(sub_e, c_head_lens * 0.75, m_hl)
+
+        d_amb_b = sdf_rrect(X, Z, sgn * 0.77, 0.575, 0.085, 0.054, 0.018)
+        d_amb = sdf_rrect(X, Z, sgn * 0.77, 0.575, 0.072, 0.042, 0.014)
+        sub_b = blend_layer(sub_b, c_trim, aa_step(d_amb_b, px_m))
+        m_amb = aa_step(d_amb, px_m)
+        sub_b = blend_layer(sub_b, c_amber, m_amb)
+        sub_e = blend_layer(sub_e, c_amber * 0.55, m_amb)
+
+    base[iy0:iy1, ix0:ix1] = sub_b
+    rough[iy0:iy1, ix0:ix1] = sub_r
+    emis[iy0:iy1, ix0:ix1] = sub_e
+
+    # --------------------------------------------------------------------------
+    # Q4 BOTTOM HALF: REAR TAILLIGHTS, GARNISH & BUMPERS (v: 0.03..0.23)
+    # --------------------------------------------------------------------------
+    iy0, iy1 = int(0.01 * S), int(0.25 * S)
+    vs = (np.arange(iy0, iy1, dtype=np.float32) + 0.5) / S
+    U, V = np.meshgrid(us, vs)
+    X = (((U - 0.53) / 0.44) * 2.0 - 1.0) * x_max
+    Z = z_min + ((V - 0.03) / 0.20) * ((z_max - z_min) * 0.65)
+    sub_b = base[iy0:iy1, ix0:ix1]
+    sub_r = rough[iy0:iy1, ix0:ix1]
+    sub_e = emis[iy0:iy1, ix0:ix1]
+
+    m_rstrip = aa_step(sdf_rrect(X, Z, 0.0, 0.465, 0.88, 0.026, 0.01), px_m)
+    sub_b = blend_layer(sub_b, c_trim, m_rstrip)
+    # Full-width 90s taillight bar + center plate recess
+    d_tbar = sdf_rrect(X, Z, 0.0, 0.655, 0.80, 0.068, 0.020)
+    sub_b = blend_layer(sub_b, c_trim, aa_step(d_tbar, px_m))
+    m_rplate = aa_step(sdf_rrect(X, Z, 0.0, 0.645, 0.16, 0.048, 0.008), px_m)
+    sub_b = blend_layer(sub_b, c_plate, m_rplate)
+    for sgn in (-1.0, 1.0):
+        m_tl = aa_step(sdf_rrect(X, Z, sgn * 0.52, 0.655, 0.24, 0.054, 0.014), px_m)
+        sub_b = blend_layer(sub_b, c_tail_red, m_tl)
+        sub_r = sub_r * (1.0 - m_tl) + 0.20 * m_tl
+        sub_e = blend_layer(sub_e, c_tail_red * 0.65, m_tl)
+
+    base[iy0:iy1, ix0:ix1] = sub_b
+    rough[iy0:iy1, ix0:ix1] = sub_r
+    emis[iy0:iy1, ix0:ix1] = sub_e
+
+    img_b = save_np_image("SedanAtlas_Base", base, is_data=False)
+    img_r = save_np_image("SedanAtlas_Rough", rough, is_data=True)
+    img_e = save_np_image("SedanAtlas_Emis", emis, is_data=False)
+    return img_b, img_r, img_e
 
 
-# ==============================================================================
-# 1. HERO 1990s BOXY SEDAN (1:1 Butter-Cream Sedan with Sunroof from Reference!)
-# ==============================================================================
+def build_seamless_hull_mesh(name, stations, mat, bevel=0.012, parent=None):
+    """
+    Builds ONE single watertight smooth-crowned automotive body mesh from longitudinal stations:
+    each station = (y, w_bot, w_belt, w_top, z_bot, z_belt, z_top, top_crown).
+    12 vertices around each cross-section -> zero separate overlapping boxes!
+    """
+    bm = bmesh.new()
+    rings = []
+    for (y, w_bot, w_belt, w_top, z_bot, z_belt, z_top, crown) in stations:
+        z_mid = z_bot + (z_belt - z_bot) * 0.48
+        w_mid = w_bot + (w_belt - w_bot) * 0.85
+        pts = [
+            (0.0,           y, z_bot),
+            (w_bot * 0.92,  y, z_bot + 0.02),
+            (w_mid,         y, z_mid),
+            (w_belt,        y, z_belt),
+            (w_top,         y, z_top - 0.015),
+            (w_top * 0.52,  y, z_top + crown * 0.78),
+            (0.0,           y, z_top + crown),
+            (-w_top * 0.52, y, z_top + crown * 0.78),
+            (-w_top,        y, z_top - 0.015),
+            (-w_belt,       y, z_belt),
+            (-w_mid,        y, z_mid),
+            (-w_bot * 0.92, y, z_bot + 0.02),
+        ]
+        rings.append([bm.verts.new(p) for p in pts])
+
+    n = len(rings[0])
+    for r_idx in range(len(rings) - 1):
+        r0, r1 = rings[r_idx], rings[r_idx + 1]
+        for i in range(n):
+            ni = (i + 1) % n
+            bm.faces.new((r0[i], r0[ni], r1[ni], r1[i]))
+
+    bm.faces.new(list(reversed(rings[0])))
+    bm.faces.new(rings[-1])
+    return finalize_bmesh(name, bm, mat, bevel=bevel, segs=2, smooth=True, parent=parent)
+
+
 def build_sedan_90s():
     clear_scene()
     root = bpy.data.objects.new("Sedan90s", None)
     bpy.context.collection.objects.link(root)
 
-    mat_body = make_mat("CarBodyPaint", 0xFFF4B8, roughness=0.72, metallic=0.04)
-    mat_trim = make_mat("DarkTrim", 0x18262A, roughness=0.86, metallic=0.08)
-    mat_glass = make_mat("CabinGlass", 0x0F232A, roughness=0.20, metallic=0.18)
-    mat_sunroof = make_mat("SunroofGlass", 0x0C1C22, roughness=0.18, metallic=0.20)
-    mat_tire = make_mat("TireRubber", 0x141F23, roughness=0.90, metallic=0.02)
-    mat_rim = make_mat("AlloyRim", 0x7A918E, roughness=0.52, metallic=0.35)
-    mat_head = make_mat("HeadlightLens", 0xFFF7D6, roughness=0.2, emission_hex=0xFFE9A6, emission_strength=1.8)
-    mat_amber = make_mat("AmberCorner", 0xF59E2D, roughness=0.3, emission_hex=0xF59422, emission_strength=1.6)
-    mat_tail = make_mat("TaillightLens", 0xC93424, roughness=0.3, emission_hex=0xE03A26, emission_strength=1.8)
-    mat_dash_glow = make_mat("InteriorWarm", 0xE88C42, roughness=0.6, emission_hex=0xEA8E44, emission_strength=1.6)
+    img_b, img_r, img_e = generate_sedan_textures()
+    mat_car = make_textured_vehicle_mat("CarBodyPaint", img_b, img_r, img_e, metallic=0.04)
+    mat_mirror = make_mat("CarBodyPaintMirror", 0xFFFDF5, roughness=0.68, metallic=0.04)
+    mat_under = make_mat("DarkUndertray", 0x0C1619, roughness=0.95, metallic=0.02)
+    mat_tire = make_mat("TireRubber", 0x0E181B, roughness=0.92, metallic=0.02)
+    mat_rim = make_mat("AlloyRim", 0x5E7472, roughness=0.52, metallic=0.32)
 
-    # Smoothly tapered 1994 Crown Victoria / Camry aerodynamic nose & rear planform!
-    lower_stations = [
-        (-2.40, 0.50, 0.52, 0.27, 0.65),  # Curved front nose center
-        (-2.28, 0.74, 0.76, 0.24, 0.70),  # Curved front corner arc
-        (-2.04, 0.86, 0.88, 0.22, 0.75),  # Front fender wrap
-        (-1.42, 0.90, 0.91, 0.21, 0.81),  # Front axle
-        (-0.74, 0.91, 0.91, 0.21, 0.85),  # Base of windshield (cowl)
-        (0.86,  0.91, 0.90, 0.21, 0.86),  # Base of C-pillar
-        (1.52,  0.90, 0.89, 0.22, 0.86),  # Rear axle
-        (2.18,  0.85, 0.83, 0.25, 0.83),  # Rear quarter taper
-        (2.38,  0.70, 0.68, 0.28, 0.79),  # Gently curved tail panel
+    # Single continuous 1994 Crown Victoria / Camry 3-box sedan silhouette!
+    # (y, w_bot, w_belt, w_top, z_bot, z_belt, z_top, crown)
+    stations = [
+        (-2.38, 0.52, 0.58, 0.52, 0.28, 0.48, 0.63, 0.020),  # Curved front nose center
+        (-2.26, 0.72, 0.78, 0.70, 0.25, 0.50, 0.69, 0.024),  # Rounded bumper corner
+        (-2.00, 0.82, 0.89, 0.80, 0.23, 0.52, 0.75, 0.026),  # Front fender wrap
+        (-1.42, 0.84, 0.91, 0.83, 0.22, 0.55, 0.81, 0.026),  # Front axle
+        (-0.80, 0.85, 0.92, 0.84, 0.22, 0.58, 0.86, 0.024),  # Base of windshield (cowl)
+        (-0.27, 0.85, 0.92, 0.68, 0.22, 0.85, 1.35, 0.028),  # Front roof header (smooth 52-deg windshield!)
+        (0.20,  0.85, 0.92, 0.68, 0.22, 0.86, 1.36, 0.030),  # Center roof (sunroof!)
+        (0.68,  0.85, 0.92, 0.67, 0.22, 0.86, 1.35, 0.026),  # Rear roof header
+        (1.16,  0.85, 0.91, 0.82, 0.22, 0.60, 0.88, 0.024),  # Base of rear glass / C-pillar deck
+        (1.52,  0.84, 0.90, 0.81, 0.23, 0.58, 0.87, 0.022),  # Rear axle
+        (2.14,  0.80, 0.86, 0.76, 0.25, 0.55, 0.83, 0.020),  # Rear quarter taper
+        (2.37,  0.66, 0.72, 0.64, 0.28, 0.52, 0.78, 0.016),  # Gently curved rear bumper
     ]
-    build_lofted_prism("body_lower", lower_stations, mat_body, bevel=0.036, parent=root)
+    hull = build_seamless_hull_mesh("sedan_hull", stations, mat_car, bevel=0.010, parent=root)
+    assign_quadrant_vehicle_uvs(hull, x_max=0.93, y_min=-2.40, y_max=2.40, z_min=0.20, z_max=1.40, top_nz_thresh=0.38)
 
-    # Sculpted curved 90s hood panel
-    hood_stations = [
-        (-2.30, 0.44, 0.43, 0.66, 0.705),
-        (-2.06, 0.66, 0.64, 0.72, 0.765),
-        (-1.45, 0.76, 0.74, 0.78, 0.830),
-        (-0.78, 0.79, 0.77, 0.82, 0.862),
-    ]
-    build_lofted_prism("hood_panel", hood_stations, mat_body, bevel=0.016, parent=root)
-
-    # Raised trunk deck panel
-    trunk_stations = [
-        (1.08, 0.76, 0.74, 0.83, 0.880),
-        (2.26, 0.66, 0.64, 0.79, 0.835),
-    ]
-    build_lofted_prism("trunk_panel", trunk_stations, mat_body, bevel=0.016, parent=root)
-
-    # Inset dark cabin glass core (strictly lower than the painted roof panel so NO black bar crosses the roof!)
-    glass_stations = [
-        (-0.80, 0.79, 0.650, 0.84, 0.87),
-        (-0.30, 0.81, 0.655, 0.84, 1.345),
-        (0.68,  0.81, 0.650, 0.85, 1.342),
-        (1.16,  0.78, 0.635, 0.86, 0.89),
-    ]
-    build_lofted_prism("cabin_glass", glass_stations, mat_glass, bevel=0.014, parent=root)
-
-    # Full-span painted cream roof cap covering the entire top from windshield header (-0.34) to rear window header (+0.72)!
-    roof_stations = [
-        (-0.34, 0.695, 0.682, 1.335, 1.385),
-        (0.20,  0.700, 0.686, 1.340, 1.390),
-        (0.73,  0.690, 0.676, 1.332, 1.382),
-    ]
-    build_lofted_prism("roof_panel", roof_stations, mat_body, bevel=0.018, parent=root)
-
-    # SIGNATURE RECTANGULAR DARK SUNROOF + TRIM FRAME ON CREAM ROOF (1:1 Reference Photo!)
-    add_box("sunroof_frame", (0.76, 0.44, 0.024), (0.0, 0.04, 1.384), mat_trim, bevel=0.006, parent=root)
-    add_box("sunroof_glass", (0.70, 0.38, 0.028), (0.0, 0.04, 1.386), mat_sunroof, bevel=0.004, parent=root)
-
-    # Clean painted A-pillars, roof rails, C-pillars & crisp B/quarter window dividers!
+    # Clean sculpted side mirrors (only 2 parts, neatly tucked onto the front door corners!)
     for sx in (-1.0, 1.0):
-        # Painted roof side rail connecting A to C pillar cleanly above side windows
-        add_box(f"roof_rail_{sx}", (0.065, 1.08, 0.055), (sx * 0.675, 0.19, 1.355), mat_body, bevel=0.010, parent=root)
-        # Sloped A-pillar framing windshield
-        add_box(f"a_pillar_{sx}", (0.072, 0.66, 0.062), (sx * 0.73, -0.56, 1.11), mat_body, bevel=0.010, rot_xyz=(0.76, 0, sx * -0.14), parent=root)
-        # B-pillar (dark trim divider between front & rear door glass)
-        add_box(f"b_pillar_{sx}", (0.045, 0.075, 0.49), (sx * 0.755, 0.14, 1.09), mat_trim, bevel=0.005, rot_xyz=(0, sx * -0.27, 0), parent=root)
-        # Rear quarter window divider bar
-        add_box(f"q_div_{sx}", (0.04, 0.04, 0.45), (sx * 0.75, 0.62, 1.09), mat_trim, bevel=0.004, rot_xyz=(-0.18, sx * -0.27, 0), parent=root)
-        # Wide painted 90s C-pillar sail panel framing rear window cleanly!
-        add_box(f"c_pillar_{sx}", (0.088, 0.62, 0.095), (sx * 0.72, 0.94, 1.11), mat_body, bevel=0.012, rot_xyz=(-0.75, 0, sx * 0.14), parent=root)
-        # Aerodynamic painted side mirrors
-        add_box(f"mirror_{sx}", (0.17, 0.11, 0.085), (sx * 0.92, -0.58, 0.90), mat_body, bevel=0.016, parent=root)
-        add_box(f"mirror_arm_{sx}", (0.09, 0.08, 0.04), (sx * 0.84, -0.58, 0.88), mat_trim, bevel=0.005, parent=root)
-        # Black side door rub-strip + door seam grooves + handles
-        add_box(f"side_molding_{sx}", (0.032, 2.48, 0.048), (sx * 0.910, 0.05, 0.50), mat_trim, bevel=0.006, parent=root)
-        add_box(f"door_handle_f_{sx}", (0.030, 0.14, 0.034), (sx * 0.910, -0.02, 0.74), mat_trim, bevel=0.005, parent=root)
-        add_box(f"door_handle_r_{sx}", (0.030, 0.14, 0.034), (sx * 0.910, 0.62, 0.75), mat_trim, bevel=0.005, parent=root)
-        add_box(f"seam_f_{sx}", (0.014, 0.015, 0.52), (sx * 0.908, -0.68, 0.54), mat_trim, bevel=0.002, parent=root)
-        add_box(f"seam_m_{sx}", (0.014, 0.015, 0.53), (sx * 0.908, 0.14, 0.55), mat_trim, bevel=0.002, parent=root)
-        add_box(f"seam_r_{sx}", (0.014, 0.015, 0.50), (sx * 0.902, 0.88, 0.56), mat_trim, bevel=0.002, parent=root)
+        add_box(f"mirror_arm_{sx}", (0.10, 0.07, 0.04), (sx * 0.84, -0.58, 0.89), mat_under, bevel=0.008, parent=root)
+        add_box(f"mirror_cap_{sx}", (0.16, 0.10, 0.08), (sx * 0.92, -0.57, 0.90), mat_mirror, bevel=0.022, segs=3, parent=root)
 
-    # Warm orange interior driver dashboard/door-sill accent visible through side glass!
-    add_box("interior_warm_accent", (0.20, 0.32, 0.06), (0.58, -0.24, 0.89), mat_dash_glow, bevel=0.01, parent=root)
-
-    # Cowl vent & windshield wipers
-    add_box("cowl_grille", (1.38, 0.10, 0.028), (0, -0.78, 0.858), mat_trim, bevel=0.005, parent=root)
-    add_box("wiper_l", (0.50, 0.024, 0.02), (-0.25, -0.75, 0.878), mat_trim, bevel=0.003, rot_xyz=(0, 0, -0.12), parent=root)
-    add_box("wiper_r", (0.50, 0.024, 0.02), (0.28, -0.75, 0.878), mat_trim, bevel=0.003, rot_xyz=(0, 0, -0.12), parent=root)
-
-    # Curved 3-piece aerodynamic 90s front & rear bumpers + black rub strips!
-    add_box("front_bumper_c", (1.06, 0.22, 0.22), (0, -2.37, 0.36), mat_body, bevel=0.04, parent=root)
-    add_box("front_strip_c", (1.08, 0.24, 0.052), (0, -2.38, 0.42), mat_trim, bevel=0.01, parent=root)
-    for sx in (-1.0, 1.0):
-        add_box(f"front_bumper_w_{sx}", (0.46, 0.28, 0.22), (sx * 0.66, -2.27, 0.36), mat_body, bevel=0.04, rot_xyz=(0, 0, sx * 0.34), parent=root)
-        add_box(f"front_strip_w_{sx}", (0.48, 0.29, 0.052), (sx * 0.67, -2.28, 0.42), mat_trim, bevel=0.01, rot_xyz=(0, 0, sx * 0.34), parent=root)
-
-    add_box("rear_bumper_c", (1.36, 0.24, 0.24), (0, 2.34, 0.40), mat_body, bevel=0.04, parent=root)
-    add_box("rear_bumper_strip", (1.42, 0.26, 0.054), (0, 2.35, 0.46), mat_trim, bevel=0.01, parent=root)
-
-    # Curved flush front grille + angled headlights + wrap-around amber corner blinkers!
-    add_box("front_grille", (0.68, 0.09, 0.14), (0, -2.39, 0.56), mat_trim, bevel=0.015, parent=root)
-    for sx in (-1.0, 1.0):
-        add_box(f"headlight_{sx}", (0.34, 0.09, 0.115), (sx * 0.50, -2.33, 0.57), mat_head, bevel=0.012, rot_xyz=(0, 0, sx * 0.24), parent=root)
-        add_box(f"amber_corner_{sx}", (0.16, 0.18, 0.115), (sx * 0.74, -2.22, 0.57), mat_amber, bevel=0.014, rot_xyz=(0, 0, sx * 0.42), parent=root)
-        add_box(f"taillight_{sx}", (0.36, 0.08, 0.14), (sx * 0.54, 2.36, 0.64), mat_tail, bevel=0.012, parent=root)
-        add_box(f"tail_amber_{sx}", (0.12, 0.14, 0.14), (sx * 0.74, 2.31, 0.64), mat_amber, bevel=0.012, parent=root)
-    add_box("rear_plate_trim", (0.40, 0.06, 0.13), (0, 2.36, 0.63), mat_trim, bevel=0.006, parent=root)
-
-    # Dark wheel well liners so arches look solid & deep
+    # Deep dark chassis undertray & wheel-well shadow drums so wheels sit inside velvety dark arches!
+    add_box("chassis_shadow_core", (1.48, 3.85, 0.16), (0, 0.0, 0.24), mat_under, bevel=0.02, parent=root)
     for (wx, wy) in [(-0.74, -1.42), (0.74, -1.42), (-0.74, 1.44), (0.74, 1.44)]:
-        add_cyl(f"well_{wx}_{wy}", 0.37, 0.37, 0.28, 16, (wx, wy, 0.34), mat_trim, rot_xyz=(0, math.pi * 0.5, 0), bevel=0.0, parent=root)
+        add_cyl(f"well_{wx}_{wy}", 0.365, 0.365, 0.28, 20, (wx, wy, 0.34), mat_under, rot_xyz=(0, math.pi * 0.5, 0), bevel=0.0, parent=root)
 
-    # 4 Separate Wheels (FL, FR, RL, RR)
-    build_wheel_group("wheel_fl", -0.82, -1.42, 0.33, 0.22, mat_tire, mat_rim, mat_trim, root)
-    build_wheel_group("wheel_fr",  0.82, -1.42, 0.33, 0.22, mat_tire, mat_rim, mat_trim, root)
-    build_wheel_group("wheel_rl", -0.82,  1.44, 0.33, 0.22, mat_tire, mat_rim, mat_trim, root)
-    build_wheel_group("wheel_rr",  0.82,  1.44, 0.33, 0.22, mat_tire, mat_rim, mat_trim, root)
+    # 4 Separate Grounded Wheels (FL, FR, RL, RR)
+    build_wheel_group("wheel_fl", -0.81, -1.42, 0.33, 0.33, 0.22, mat_tire, mat_rim, mat_under, root)
+    build_wheel_group("wheel_fr",  0.81, -1.42, 0.33, 0.33, 0.22, mat_tire, mat_rim, mat_under, root)
+    build_wheel_group("wheel_rl", -0.81,  1.44, 0.33, 0.33, 0.22, mat_tire, mat_rim, mat_under, root)
+    build_wheel_group("wheel_rr",  0.81,  1.44, 0.33, 0.33, 0.22, mat_tire, mat_rim, mat_under, root)
 
     export_glb(os.path.join(OUT_DIR, "sedan_90s.glb"))
 
 
 # ==============================================================================
-# 2. BOXY "FERTALE" DELIVERY STEP-VAN (1:1 Reference Photo!)
+# 2. SEAMLESS FORD ECONOLINE / CUTAWAY "FERTALE" BOX VAN + 2048x2048 TEXTURE!
 # ==============================================================================
+# Crisp 5x7 geometric sans-serif stroke segments for "FERTALE"
+LETTER_STROKES = {
+    'F': [((0.0, 0.0), (0.0, 1.0)), ((0.0, 1.0), (0.72, 1.0)), ((0.0, 0.52), (0.58, 0.52))],
+    'E': [((0.0, 0.0), (0.0, 1.0)), ((0.0, 1.0), (0.72, 1.0)), ((0.0, 0.50), (0.58, 0.50)), ((0.0, 0.0), (0.72, 0.0))],
+    'R': [((0.0, 0.0), (0.0, 1.0)), ((0.0, 1.0), (0.62, 1.0)), ((0.62, 1.0), (0.68, 0.76)), ((0.68, 0.76), (0.62, 0.52)), ((0.62, 0.52), (0.0, 0.52)), ((0.36, 0.52), (0.72, 0.0))],
+    'T': [((0.0, 1.0), (0.78, 1.0)), ((0.39, 0.0), (0.39, 1.0))],
+    'A': [((0.0, 0.0), (0.38, 1.0)), ((0.38, 1.0), (0.76, 0.0)), ((0.14, 0.34), (0.62, 0.34))],
+    'L': [((0.0, 1.0), (0.0, 0.0)), ((0.0, 0.0), (0.70, 0.0))],
+}
+
+
+def draw_word_fertale(Y, Z, center_y, center_z, letter_h, direction_y=1.0):
+    """Vector SDF mask for 'FERTALE' reading left-to-right along direction_y (+1 or -1)."""
+    word = "FERTALE"
+    char_w = letter_h * 0.54
+    pitch = letter_h * 0.72
+    total_w = (len(word) - 1) * pitch + char_w
+    start_y = center_y - direction_y * (total_w * 0.5)
+    z0 = center_z - letter_h * 0.5
+
+    d_min = np.full_like(Y, 99.0)
+    for idx, ch in enumerate(word):
+        cy0 = start_y + direction_y * (idx * pitch)
+        for (p0, p1) in LETTER_STROKES[ch]:
+            y_a = cy0 + direction_y * (p0[0] * char_w)
+            z_a = z0 + p0[1] * letter_h
+            y_b = cy0 + direction_y * (p1[0] * char_w)
+            z_b = z0 + p1[1] * letter_h
+            d_min = np.minimum(d_min, sdf_segment(Y, Z, y_a, z_a, y_b, z_b))
+    return d_min - (letter_h * 0.095)
+
+
+def generate_van_textures():
+    S = 2048
+    c_van = srgb_hex_to_rgb01(0x88A697)
+    c_roof = srgb_hex_to_rgb01(0x94B2A3)
+    c_seam = srgb_hex_to_rgb01(0x526C62)
+    c_trim = srgb_hex_to_rgb01(0x142226)
+    c_ws_dark = srgb_hex_to_rgb01(0x281D21)
+    c_ws_warm = srgb_hex_to_rgb01(0x472A2B)
+    c_side_glass = srgb_hex_to_rgb01(0x142228)
+    c_fertale = srgb_hex_to_rgb01(0x631F1A)
+    c_head = srgb_hex_to_rgb01(0xEDEFE2)
+    c_amber = srgb_hex_to_rgb01(0xE08424)
+
+    base = np.broadcast_to(c_van, (S, S, 3)).copy()
+    rough = np.full((S, S), 0.80, dtype=np.float32)
+
+    base[0:140, 1900:2048] = srgb_hex_to_rgb01(0x0D171A)
+    rough[0:140, 1900:2048] = 0.95
+
+    # Subtle painterly mottling across the whole sheet-metal texture (gives that authentic hand-crafted feel from crop_ref_cars.png!)
+    yy, xx = np.meshgrid(np.linspace(0, 14.0, S, dtype=np.float32), np.linspace(0, 14.0, S, dtype=np.float32), indexing='ij')
+    mottle = (np.sin(xx * 2.3 + np.cos(yy * 1.9)) * 0.5 + np.cos(yy * 3.7 - xx * 1.4) * 0.5) * 0.018
+    base = np.clip(base + mottle[..., None], 0.0, 1.0)
+
+    # 1. CAB TOP + WINDSHIELD + HOOD VENT (Q1: u 0.03..0.47, v 0.53..0.97)
+    x_max = 1.06
+    y_min, y_max = -2.68, 2.72
+    z_min, z_max = 0.25, 2.52
+
+    def quad_slice(u0, v0):
+        ix0, ix1 = max(0, int(u0 * S) - 20), min(S, int((u0 + 0.44) * S) + 20)
+        iy0, iy1 = max(0, int(v0 * S) - 20), min(S, int((v0 + 0.44) * S) + 20)
+        us = (np.arange(ix0, ix1, dtype=np.float32) + 0.5) / S
+        vs = (np.arange(iy0, iy1, dtype=np.float32) + 0.5) / S
+        U, V = np.meshgrid(us, vs)
+        return slice(iy0, iy1), slice(ix0, ix1), (U - u0) / 0.44, (V - v0) / 0.44
+
+    # Q1: TOP VIEW (Cab Hood + Rounded Econoline Windshield + Box Roof Ribs & Vent Hatch!)
+    sy, sx, tu, tv = quad_slice(0.03, 0.53)
+    X = (tu * 2.0 - 1.0) * x_max
+    Y = y_min + tv * (y_max - y_min)
+    px_m = (2.0 * x_max) / (0.44 * S)
+    sub_b = base[sy, sx]
+    sub_r = rough[sy, sx]
+
+    # Single dark hood louver slot centered on rounded Econoline hood (1:1 like crop_ref_cars.png!)
+    d_hvent = sdf_rrect(X, Y, 0.05, -2.26, 0.14, 0.11, 0.02)
+    sub_b = blend_layer(sub_b, c_trim, aa_step(d_hvent, px_m))
+    # Hood shutline seam
+    d_vhood = np.abs(sdf_trapezoid_y(X, Y, -2.52, -1.92, 0.72, 0.80, r=0.06)) - 0.008
+    sub_b = blend_layer(sub_b, c_seam, aa_step(d_vhood, px_m) * (Y < -1.90) * 0.75)
+
+    # Wide rounded-corner Econoline windshield with warm burgundy-brown interior reflection (1:1 crop_ref_cars.png!)
+    d_vws_seal = sdf_trapezoid_y(X, Y, -1.88, -1.42, 0.84, 0.78, r=0.06)
+    d_vws_glass = sdf_trapezoid_y(X, Y, -1.855, -1.445, 0.815, 0.755, r=0.05)
+    m_vws_seal = aa_step(d_vws_seal, px_m)
+    m_vws_glass = aa_step(d_vws_glass, px_m)
+    vws_col = blend_layer(
+        np.broadcast_to(c_ws_dark, sub_b.shape).copy(),
+        c_ws_warm,
+        np.exp(-(((X + 0.10) * 0.85) ** 2 + ((Y + 1.66) * 2.8) ** 2)) * 0.85,
+    )
+    sub_b = blend_layer(sub_b, c_trim, m_vws_seal)
+    sub_b = blend_layer(sub_b, vws_col, m_vws_glass)
+    sub_r = sub_r * (1.0 - m_vws_glass) + 0.18 * m_vws_glass
+
+    # Cargo box roof inset panel (Y = -0.72 .. +2.66, X = -0.98 .. +0.98) + subtle ribs + front vent slot!
+    d_rcap = sdf_rrect(X, Y, 0.0, 0.97, 0.98, 1.67, 0.035)
+    m_rcap = aa_step(d_rcap, px_m)
+    sub_b = blend_layer(sub_b, c_roof + mottle[sy, sx][..., None] * 0.7, m_rcap)
+    d_rcap_border = np.abs(d_rcap) - 0.012
+    sub_b = blend_layer(sub_b, c_seam, aa_step(d_rcap_border, px_m) * 0.80)
+    for ry in (-0.15, 0.55, 1.25, 1.95):
+        d_rib = sdf_rrect(X, Y, 0.0, ry, 0.96, 0.008, 0.003)
+        sub_b = blend_layer(sub_b, c_seam, aa_step(d_rib, px_m) * 0.38)
+    # Front cargo roof vent slot (X = -0.10..+0.42, Y = -0.46)
+    d_rvent = sdf_rrect(X, Y, 0.18, -0.48, 0.24, 0.055, 0.015)
+    sub_b = blend_layer(sub_b, c_seam, aa_step(d_rvent, px_m) * 0.85)
+
+    base[sy, sx] = sub_b
+    rough[sy, sx] = sub_r
+
+    # Q2 & Q3: VAN SIDES (Cab Door + Window + "FERTALE" Typography Reading Left-to-Right on BOTH Sides!)
+    for is_driver, (u0, v0) in [(True, (0.53, 0.53)), (False, (0.03, 0.03))]:
+        sy, sx, tu, tv = quad_slice(u0, v0)
+        Y = y_min + tu * (y_max - y_min)
+        Z = z_min + tv * (z_max - z_min)
+        px_m = (y_max - y_min) / (0.44 * S)
+        sub_b = base[sy, sx]
+        sub_r = rough[sy, sx]
+
+        # Cab door shutline + window (Y = -1.58 .. -0.82)
+        d_cdoor = np.abs(sdf_rrect(Y, Z, -1.18, 1.24, 0.38, 0.76, 0.03)) - 0.009
+        sub_b = blend_layer(sub_b, c_seam, aa_step(d_cdoor, px_m) * 0.80)
+
+        d_cwin_s = sdf_quad_side_window(Y, Z, -1.52, -1.36, -0.85, -0.85, 1.38, 1.96, r=0.03)
+        d_cwin_g = sdf_quad_side_window(Y, Z, -1.495, -1.38, -0.875, -0.875, 1.405, 1.935, r=0.022)
+        sub_b = blend_layer(sub_b, c_trim, aa_step(d_cwin_s, px_m))
+        m_cg = aa_step(d_cwin_g, px_m)
+        sub_b = blend_layer(sub_b, c_side_glass, m_cg)
+        sub_r = sub_r * (1.0 - m_cg) + 0.16 * m_cg
+
+        # Cab door handle + front wrap-around amber blinker
+        sub_b = blend_layer(sub_b, c_trim, aa_step(sdf_rrect(Y, Z, -0.92, 1.22, 0.065, 0.022, 0.008), px_m))
+        m_vamb = aa_step(sdf_rrect(Y, Z, -2.52, 0.76, 0.12, 0.065, 0.02), px_m)
+        sub_b = blend_layer(sub_b, c_amber, m_vamb)
+
+        # Cargo box structural trim rails (top gutter Z = 2.40, lower rub rail Z = 0.62, vertical panel seams)
+        d_rail_low = sdf_rrect(Y, Z, 0.98, 0.56, 1.70, 0.032, 0.006)
+        d_rail_mid = sdf_rrect(Y, Z, 0.98, 0.72, 1.70, 0.012, 0.004)
+        sub_b = blend_layer(sub_b, c_trim, aa_step(d_rail_low, px_m) * 0.92)
+        sub_b = blend_layer(sub_b, c_seam, aa_step(d_rail_mid, px_m) * 0.65)
+        for py_seam in (-0.05, 0.65, 1.35, 2.05):
+            d_vs = sdf_segment(Y, Z, py_seam, 0.60, py_seam, 2.42) - 0.005
+            sub_b = blend_layer(sub_b, c_seam, aa_step(d_vs, px_m) * 0.28)
+
+        # CRISP ANTI-ALIASED "FERTALE" LETTERING!
+        # On driver side (nx > 0 -> left side in Three.js after 180 flip), nose is at Y = -2.6, tail at Y = +2.7 -> reading L-to-R is +1.0!
+        dir_y = 1.0 if is_driver else -1.0
+        d_txt = draw_word_fertale(Y, Z, center_y=1.18, center_z=1.36, letter_h=0.31, direction_y=dir_y)
+        sub_b = blend_layer(sub_b, c_fertale, aa_step(d_txt, px_m) * 0.94)
+
+        base[sy, sx] = sub_b
+        rough[sy, sx] = sub_r
+
+    # Q4 TOP HALF: ECONOLINE FRONT GRILLE, HEADLIGHTS & BUMPER (v: 0.26..0.46)
+    ix0, ix1 = int(0.51 * S), int(0.99 * S)
+    iy0, iy1 = int(0.24 * S), int(0.49 * S)
+    us = (np.arange(ix0, ix1, dtype=np.float32) + 0.5) / S
+    vs = (np.arange(iy0, iy1, dtype=np.float32) + 0.5) / S
+    U, V = np.meshgrid(us, vs)
+    X = (((U - 0.53) / 0.44) * 2.0 - 1.0) * x_max
+    Z = z_min + ((V - 0.26) / 0.20) * ((z_max - z_min) * 0.65)
+    px_m = (2.0 * x_max) / (0.44 * S)
+    sub_b = base[iy0:iy1, ix0:ix1]
+
+    sub_b = blend_layer(sub_b, c_trim, aa_step(sdf_rrect(X, Z, 0.0, 0.44, 0.98, 0.085, 0.02), px_m))
+    sub_b = blend_layer(sub_b, c_trim, aa_step(sdf_rrect(X, Z, 0.0, 0.78, 0.54, 0.14, 0.03), px_m))
+    for sgn in (-1.0, 1.0):
+        sub_b = blend_layer(sub_b, c_trim, aa_step(sdf_rrect(X, Z, sgn * 0.72, 0.80, 0.14, 0.11, 0.02), px_m))
+        sub_b = blend_layer(sub_b, c_head, aa_step(sdf_rrect(X, Z, sgn * 0.72, 0.83, 0.12, 0.065, 0.015), px_m))
+        sub_b = blend_layer(sub_b, c_amber, aa_step(sdf_rrect(X, Z, sgn * 0.72, 0.72, 0.12, 0.035, 0.01), px_m))
+    base[iy0:iy1, ix0:ix1] = sub_b
+
+    # Q4 BOTTOM HALF: REAR CARGO ROLL-UP DOOR & STEP BUMPER (v: 0.03..0.23)
+    iy0, iy1 = int(0.01 * S), int(0.25 * S)
+    vs = (np.arange(iy0, iy1, dtype=np.float32) + 0.5) / S
+    U, V = np.meshgrid(us, vs)
+    X = (((U - 0.53) / 0.44) * 2.0 - 1.0) * x_max
+    Z = z_min + ((V - 0.03) / 0.20) * ((z_max - z_min) * 0.65)
+    sub_b = base[iy0:iy1, ix0:ix1]
+    sub_b = blend_layer(sub_b, c_trim, aa_step(sdf_rrect(X, Z, 0.0, 0.44, 1.02, 0.09, 0.02), px_m))
+    for rz in np.linspace(0.70, 1.65, 7):
+        sub_b = blend_layer(sub_b, c_seam, aa_step(sdf_rrect(X, Z, 0.0, float(rz), 0.82, 0.008, 0.003), px_m) * 0.55)
+    base[iy0:iy1, ix0:ix1] = sub_b
+
+    img_b = save_np_image("VanAtlas_Base", base, is_data=False)
+    img_r = save_np_image("VanAtlas_Rough", rough, is_data=True)
+    return img_b, img_r
+
+
 def build_step_van():
     clear_scene()
     root = bpy.data.objects.new("StepVan", None)
     bpy.context.collection.objects.link(root)
 
-    mat_van = make_mat("VanPaint", 0x7A9989, roughness=0.84, metallic=0.06)
-    mat_van_roof = make_mat("VanRoof", 0x88A798, roughness=0.82, metallic=0.05)
-    mat_van_seam = make_mat("VanSeam", 0x678577, roughness=0.84, metallic=0.05)
-    mat_trim = make_mat("VanTrim", 0x16262A, roughness=0.88, metallic=0.08)
-    mat_glass = make_mat("VanGlass", 0x241F23, roughness=0.25, metallic=0.12)
-    mat_letter = make_mat("FertaleRed", 0x5E1F1A, roughness=0.80, metallic=0.02)
-    mat_tire = make_mat("VanTire", 0x131E22, roughness=0.92, metallic=0.02)
-    mat_rim = make_mat("VanSteelRim", 0x35484B, roughness=0.65, metallic=0.28)
-    mat_head = make_mat("VanHead", 0xE6E8DC, roughness=0.35)
-    mat_amber = make_mat("VanAmber", 0xD97F28, roughness=0.4)
+    img_b, img_r = generate_van_textures()
+    mat_van = make_textured_vehicle_mat("VanPaint", img_b, img_r, None, metallic=0.05)
+    mat_under = make_mat("VanUnder", 0x0C1619, roughness=0.95, metallic=0.04)
+    mat_tire = make_mat("VanTire", 0x0E181B, roughness=0.92, metallic=0.02)
+    mat_rim = make_mat("VanSteelRim", 0x2F4245, roughness=0.65, metallic=0.25)
 
-    # Main boxy cargo cube (y from -0.75 to +2.68, width 2.08m, height up to 2.52m)
-    add_box("cargo_box", (2.08, 3.44, 1.98), (0, 0.96, 1.48), mat_van, bevel=0.032, parent=root)
-    # Slightly inset roof cap + 5 subtle sheet-metal roof ribs + rooftop vent hatch (exact details from photo!)
-    add_box("roof_cap", (2.00, 3.36, 0.05), (0, 0.96, 2.48), mat_van_roof, bevel=0.015, parent=root)
-    for ry in (-0.45, 0.25, 0.95, 1.65, 2.35):
-        add_box(f"roof_seam_{ry}", (2.00, 0.022, 0.018), (0, ry, 2.502), mat_van_seam, bevel=0.004, parent=root)
-    # Small front-left roof vent hatch visible in photo!
-    add_box("roof_vent", (0.28, 0.42, 0.055), (-0.52, -0.32, 2.51), mat_van_roof, bevel=0.008, parent=root)
-    add_box("roof_vent_rim", (0.31, 0.45, 0.018), (-0.52, -0.32, 2.495), mat_van_seam, bevel=0.004, parent=root)
-
-    # Cab & Sloped Hood section (y from -2.62 to -0.74)
+    # 1. Seamless rounded-nose Ford Econoline Cutaway Cab (y = -2.64 .. -0.72)
     cab_stations = [
-        (-2.60, 0.94, 0.92, 0.34, 1.12),  # Nose front
-        (-1.82, 1.01, 0.99, 0.32, 1.24),  # Base of windshield
-        (-1.52, 1.02, 0.98, 0.32, 2.36),  # Top of sloped windshield
-        (-0.72, 1.03, 1.01, 0.32, 2.45),  # Joins cargo box
+        (-2.64, 0.72, 0.78, 0.70, 0.34, 0.62, 0.96, 0.035),  # Rounded Econoline nose front
+        (-2.44, 0.88, 0.95, 0.86, 0.32, 0.66, 1.08, 0.040),  # Curved front fender corner
+        (-1.90, 0.92, 0.99, 0.90, 0.30, 0.72, 1.22, 0.035),  # Base of curved windshield
+        (-1.40, 0.93, 0.99, 0.84, 0.30, 1.32, 2.08, 0.035),  # Top of sloped windshield
+        (-0.70, 0.93, 1.00, 0.86, 0.30, 1.35, 2.14, 0.030),  # Cab back joins cargo box
     ]
-    build_lofted_prism("cab_hull", cab_stations, mat_van, bevel=0.028, parent=root)
+    cab = build_seamless_hull_mesh("van_cab", cab_stations, mat_van, bevel=0.012, parent=root)
+    assign_quadrant_vehicle_uvs(cab, x_max=1.06, y_min=-2.68, y_max=2.72, z_min=0.25, z_max=2.52, top_nz_thresh=0.40)
 
-    # Sleek hood louvers / vents on top of sloped nose (visible in photo!)
-    for sx in (-0.42, 0.42):
-        add_box(f"hood_vent_{sx}", (0.24, 0.075, 0.018), (sx, -2.24, 1.18), mat_trim, bevel=0.003, rot_xyz=(0.15, 0, 0), parent=root)
+    # 2. Clean Beveled Box-Truck Cargo Body (y = -0.74 .. +2.68, width = 2.08m, height up to 2.48m)
+    box_stations = [
+        (-0.74, 1.02, 1.04, 1.02, 0.44, 1.45, 2.46, 0.015),
+        (0.96,  1.02, 1.04, 1.02, 0.44, 1.45, 2.46, 0.015),
+        (2.68,  1.01, 1.03, 1.01, 0.44, 1.45, 2.45, 0.015),
+    ]
+    cbox = build_seamless_hull_mesh("van_cargo", box_stations, mat_van, bevel=0.024, parent=root)
+    assign_quadrant_vehicle_uvs(cbox, x_max=1.06, y_min=-2.68, y_max=2.72, z_min=0.25, z_max=2.52, top_nz_thresh=0.65)
 
-    # Split 2-pane flat front windshield
+    # Clean front & rear dark steel bumpers + side mirrors + deep dark undertray
+    add_box("van_f_bumper", (1.92, 0.20, 0.16), (0, -2.64, 0.40), mat_under, bevel=0.03, segs=3, parent=root)
+    add_box("van_r_bumper", (2.06, 0.22, 0.16), (0, 2.72, 0.44), mat_under, bevel=0.025, parent=root)
+    add_box("van_chassis_shadow", (1.68, 4.40, 0.20), (0, 0.10, 0.34), mat_under, bevel=0.02, parent=root)
     for sx in (-1.0, 1.0):
-        add_box(f"windshield_{sx}", (0.84, 0.04, 1.02), (sx * 0.46, -1.68, 1.80), mat_glass, bevel=0.008, rot_xyz=(-0.26, 0, 0), parent=root)
-        # Side sliding cab door frame + window
-        add_box(f"cab_door_seam_{sx}", (0.02, 0.86, 1.88), (sx * 1.035, -1.16, 1.34), mat_trim, bevel=0.004, parent=root)
-        add_box(f"cab_door_fill_{sx}", (0.024, 0.82, 1.84), (sx * 1.038, -1.16, 1.34), mat_van, bevel=0.006, parent=root)
-        add_box(f"cab_side_win_{sx}", (0.035, 0.62, 0.66), (sx * 1.042, -1.16, 1.76), mat_glass, bevel=0.006, parent=root)
-        add_box(f"van_mirror_{sx}", (0.14, 0.08, 0.24), (sx * 1.14, -1.62, 1.74), mat_trim, bevel=0.008, parent=root)
-        # Horizontal lower side rub rail on cargo box
-        add_box(f"cargo_rail_{sx}", (0.03, 3.42, 0.06), (sx * 1.045, 0.96, 0.68), mat_trim, bevel=0.005, parent=root)
+        add_box(f"van_mirror_{sx}", (0.12, 0.07, 0.22), (sx * 1.06, -1.52, 1.66), mat_under, bevel=0.012, parent=root)
+        add_cyl(f"vwell_f_{sx}", 0.40, 0.40, 0.30, 20, (sx * 0.80, -1.68, 0.40), mat_under, rot_xyz=(0, math.pi * 0.5, 0), bevel=0.0, parent=root)
+        add_cyl(f"vwell_r_{sx}", 0.40, 0.40, 0.32, 20, (sx * 0.82,  1.62, 0.40), mat_under, rot_xyz=(0, math.pi * 0.5, 0), bevel=0.0, parent=root)
 
-    # Front grille, headlights, blinkers & heavy step bumpers
-    add_box("van_grille", (1.16, 0.07, 0.34), (0, -2.61, 0.78), mat_trim, bevel=0.01, parent=root)
-    for sx in (-1.0, 1.0):
-        add_box(f"van_hl_{sx}", (0.24, 0.07, 0.20), (sx * 0.76, -2.60, 0.82), mat_head, bevel=0.008, parent=root)
-        add_box(f"van_amb_{sx}", (0.22, 0.07, 0.09), (sx * 0.76, -2.60, 0.62), mat_amber, bevel=0.006, parent=root)
-    add_box("van_f_bumper", (2.06, 0.22, 0.18), (0, -2.66, 0.40), mat_trim, bevel=0.02, parent=root)
-    add_box("van_r_bumper", (2.10, 0.26, 0.18), (0, 2.74, 0.44), mat_trim, bevel=0.02, parent=root)
-
-    # 3D Crisp Extruded "FERTALE" Side Lettering (Left & Right sides!)
-    for side_sign, rot_z in [(-1.0, -math.pi * 0.5), (1.0, math.pi * 0.5)]:
-        font_curve = bpy.data.curves.new(type="FONT", name=f"FertaleCurve_{side_sign}")
-        font_curve.body = "FERTALE"
-        font_curve.size = 0.34
-        font_curve.space_character = 1.08
-        font_curve.extrude = 0.008
-        font_curve.align_x = 'CENTER'
-        font_curve.align_y = 'CENTER'
-        txt_obj = bpy.data.objects.new(f"FertaleText_{side_sign}", font_curve)
-        bpy.context.collection.objects.link(txt_obj)
-        bpy.context.view_layer.objects.active = txt_obj
-        txt_obj.select_set(True)
-        bpy.ops.object.convert(target='MESH')
-        txt_obj.select_set(False)
-        txt_obj.rotation_euler = (math.pi * 0.5, 0, rot_z)
-        txt_obj.location = (side_sign * 1.046, 1.25, 1.02)
-        txt_obj.data.materials.append(mat_letter)
-        txt_obj.parent = root
-
-    build_wheel_group("wheel_fl", -0.88, -1.68, 0.38, 0.25, mat_tire, mat_rim, mat_trim, root)
-    build_wheel_group("wheel_fr",  0.88, -1.68, 0.38, 0.25, mat_tire, mat_rim, mat_trim, root)
-    build_wheel_group("wheel_rl", -0.88,  1.65, 0.38, 0.25, mat_tire, mat_rim, mat_trim, root)
-    build_wheel_group("wheel_rr",  0.88,  1.65, 0.38, 0.25, mat_tire, mat_rim, mat_trim, root)
+    build_wheel_group("wheel_fl", -0.88, -1.68, 0.38, 0.38, 0.25, mat_tire, mat_rim, mat_under, root)
+    build_wheel_group("wheel_fr",  0.88, -1.68, 0.38, 0.38, 0.25, mat_tire, mat_rim, mat_under, root)
+    build_wheel_group("wheel_rl", -0.88,  1.62, 0.38, 0.38, 0.25, mat_tire, mat_rim, mat_under, root)
+    build_wheel_group("wheel_rr",  0.88,  1.62, 0.38, 0.38, 0.25, mat_tire, mat_rim, mat_under, root)
 
     export_glb(os.path.join(OUT_DIR, "step_van.glb"))
 
@@ -404,19 +932,19 @@ def build_street_props():
     clear_scene()
 
     mat_hydrant = make_mat("HydrantRust", 0x963820, roughness=0.78, metallic=0.08)
-    mat_iron = make_mat("DarkCastIron", 0x263638, roughness=0.80, metallic=0.22)
-    mat_pole = make_mat("PoleSteel", 0x3A4F52, roughness=0.72, metallic=0.30)
+    mat_iron = make_mat("DarkCastIron", 0x223234, roughness=0.82, metallic=0.20)
+    mat_pole = make_mat("PoleSteel", 0x34484B, roughness=0.74, metallic=0.28)
     mat_sign_red = make_mat("SignRed", 0x7A2722, roughness=0.76, metallic=0.05)
     mat_sign_cream = make_mat("SignCream", 0xC4C9BC, roughness=0.80, metallic=0.02)
-    mat_lamp_glow = make_mat("LampWarm", 0xFFF2CC, roughness=0.3, emission_hex=0xFFE6A3, emission_strength=2.5)
+    mat_lamp_glow = make_mat("LampWarm", 0xFFF2CC, roughness=0.3, emission_hex=0xFFE6A3, emission_strength=2.2)
 
     # A. Fire Hydrant (prop_hydrant)
     hyd = bpy.data.objects.new("prop_hydrant", None)
     bpy.context.collection.objects.link(hyd)
-    add_cyl("hyd_base", 0.26, 0.24, 0.10, 16, (0, 0, 0.05), mat_hydrant, bevel=0.012, parent=hyd)
-    add_cyl("hyd_body", 0.19, 0.20, 0.62, 14, (0, 0, 0.38), mat_hydrant, bevel=0.014, parent=hyd)
-    add_cyl("hyd_flange", 0.24, 0.24, 0.07, 16, (0, 0, 0.70), mat_hydrant, bevel=0.012, parent=hyd)
-    add_cyl("hyd_dome", 0.20, 0.08, 0.18, 14, (0, 0, 0.82), mat_hydrant, bevel=0.015, parent=hyd)
+    add_cyl("hyd_base", 0.26, 0.24, 0.10, 18, (0, 0, 0.05), mat_hydrant, bevel=0.012, parent=hyd)
+    add_cyl("hyd_body", 0.19, 0.20, 0.62, 16, (0, 0, 0.38), mat_hydrant, bevel=0.014, parent=hyd)
+    add_cyl("hyd_flange", 0.24, 0.24, 0.07, 18, (0, 0, 0.70), mat_hydrant, bevel=0.012, parent=hyd)
+    add_cyl("hyd_dome", 0.20, 0.08, 0.18, 16, (0, 0, 0.82), mat_hydrant, bevel=0.015, parent=hyd)
     add_cyl("hyd_nut", 0.06, 0.06, 0.08, 6, (0, 0, 0.93), mat_hydrant, bevel=0.008, parent=hyd)
     for sx in (-1.0, 1.0):
         add_cyl(f"hyd_noz_{sx}", 0.095, 0.095, 0.22, 12, (sx * 0.22, 0, 0.54), mat_hydrant, rot_xyz=(0, math.pi * 0.5, 0), bevel=0.01, parent=hyd)
@@ -451,17 +979,15 @@ def build_street_props():
     add_cyl("sgn_disc", 0.28, 0.28, 0.06, 18, (0, -0.045, 2.12), mat_sign_cream, rot_xyz=(math.pi * 0.5, 0, 0), bevel=0.005, parent=sgn)
     add_box("sgn_slash", (0.50, 0.068, 0.09), (0, -0.048, 2.12), mat_iron, bevel=0.005, rot_xyz=(0, 0.78, 0), parent=sgn)
 
-    # E. Curved Gooseneck Streetlamp (prop_streetlamp — seamless curved arm overhanging toward -Y + outer ladder!)
+    # E. Curved Gooseneck Streetlamp (prop_streetlamp)
     lmp = bpy.data.objects.new("prop_streetlamp", None)
     bpy.context.collection.objects.link(lmp)
     add_cyl("lmp_base", 0.22, 0.16, 0.45, 14, (0, 0, 0.225), mat_pole, bevel=0.012, parent=lmp)
     add_cyl("lmp_shaft", 0.075, 0.056, 4.45, 12, (0, 0, 2.55), mat_pole, bevel=0.004, parent=lmp)
-    # Seamless 3-piece curved gooseneck arch from shaft top (0, 0, 4.72) -> lamp head (0, -1.62, 5.10)
     add_box("lmp_arm1", (0.068, 0.62, 0.068), (0, -0.22, 4.86), mat_pole, bevel=0.01, rot_xyz=(-0.56, 0, 0), parent=lmp)
     add_box("lmp_arm2", (0.064, 1.05, 0.064), (0, -0.92, 5.06), mat_pole, bevel=0.01, rot_xyz=(-0.14, 0, 0), parent=lmp)
     add_box("lmp_head", (0.26, 0.56, 0.12), (0, -1.60, 5.10), mat_iron, bevel=0.016, parent=lmp)
     add_box("lmp_lens", (0.20, 0.44, 0.04), (0, -1.60, 5.03), mat_lamp_glow, bevel=0.006, parent=lmp)
-    # Side utility ladder bracket on the outer (+Y) side of the pole (1:1 like right-side lamp in reference photo!)
     for lz in (2.5, 3.0, 3.5, 4.0):
         add_box(f"lmp_rung_{lz}", (0.03, 0.26, 0.03), (0, 0.15, lz), mat_iron, bevel=0.004, parent=lmp)
     for sx in (-0.11, 0.11):
@@ -491,58 +1017,63 @@ def build_diorama_buildings():
     mat_win_dark = make_mat("WindowDark", 0x16262B, roughness=0.25, metallic=0.12)
     mat_win_warm = make_mat("WindowWarm", 0xDF823A, roughness=0.35, emission_hex=0xE8883C, emission_strength=2.2)
 
-    # 1. Left Foreground Burgundy Brick Storefront (bld_brick_corner: 9.0m wide x 11.5m deep x 9.6m tall)
+    # 1. Left Foreground Burgundy Brick Storefront (bld_brick_corner)
     b1 = bpy.data.objects.new("bld_brick_corner", None)
     bpy.context.collection.objects.link(b1)
     add_box("b1_hull", (8.6, 11.2, 9.2), (0, 0, 4.6), mat_brick, bevel=0.04, parent=b1)
-    # Classical stepped roof cornice + thick beveled snow cap
     add_box("b1_cornice", (9.1, 11.7, 0.38), (0, 0, 9.15), mat_brick_trim, bevel=0.03, parent=b1)
     add_box("b1_roof_snow", (9.0, 11.6, 0.34), (0, 0, 9.48), mat_snow_cap, bevel=0.09, segs=3, parent=b1)
-    # Corner vertical pilasters
     for sy in (-5.5, 0.0, 5.5):
         add_box(f"b1_pil_{sy}", (0.28, 0.45, 9.0), (4.32, sy, 4.5), mat_brick_trim, bevel=0.02, parent=b1)
-    # Protruding shopfront awning along +X street face + snow blanket on awning!
     add_box("b1_awning", (1.65, 11.6, 0.28), (4.95, 0, 3.35), mat_brick_trim, bevel=0.025, parent=b1)
     add_box("b1_awning_snow", (1.62, 11.5, 0.26), (4.95, 0, 3.58), mat_snow_cap, bevel=0.08, segs=3, parent=b1)
-    # Glowing warm amber ground-floor shop windows + dark frames
     for wy, is_warm in [(-3.2, False), (0.0, True), (3.2, True)]:
         add_box(f"b1_shop_frame_{wy}", (0.18, 2.35, 1.85), (4.30, wy, 1.85), mat_brick_trim, bevel=0.015, parent=b1)
-        add_box(f"b1_shop_glass_{wy}", (0.12, 2.05, 1.58), (4.34, wy, 1.85), mat_win_warm if is_warm else mat_win_dark, bevel=0.008, parent=b1)
-    # Upper floor recessed windows + sills
+        add_box(f"b1_shop_glass_{wy}", (0.12, 2.05, 1.58), (4.36, wy, 1.85), mat_win_warm if is_warm else mat_win_dark, bevel=0.008, parent=b1)
     for wz in (5.3, 7.5):
         for wy in (-3.4, -1.1, 1.2, 3.5):
-            add_box(f"b1_uwin_{wz}_{wy}", (0.18, 1.15, 1.42), (4.28, wy, wz), mat_win_dark, bevel=0.01, parent=b1)
+            add_box(f"b1_uwin_{wz}_{wy}", (0.18, 1.15, 1.42), (4.32, wy, wz), mat_win_dark, bevel=0.01, parent=b1)
             add_box(f"b1_sill_{wz}_{wy}", (0.30, 1.30, 0.12), (4.36, wy, wz - 0.74), mat_brick_trim, bevel=0.012, parent=b1)
 
-    # 2. Left Midground Sage-Concrete Stepped Warehouse (bld_warehouse: 8.8m wide x 14.0m deep x 5.6m tall)
+    # 2. Left Midground Sage-Concrete Stepped Warehouse (bld_warehouse)
     b2 = bpy.data.objects.new("bld_warehouse", None)
     bpy.context.collection.objects.link(b2)
     add_box("b2_hull", (8.6, 13.6, 5.2), (0, 0, 2.6), mat_concrete, bevel=0.04, parent=b2)
     add_box("b2_parapet_f", (0.42, 13.8, 0.85), (4.22, 0, 5.45), mat_conc_dark, bevel=0.025, parent=b2)
     add_box("b2_parapet_snow", (0.46, 13.8, 0.22), (4.22, 0, 5.95), mat_snow_cap, bevel=0.06, segs=3, parent=b2)
     add_box("b2_roof_snow", (8.2, 13.2, 0.24), (-0.1, 0, 5.28), mat_snow_cap, bevel=0.07, segs=3, parent=b2)
-    # Rooftop square HVAC vents with snow caps (visible upper-left in photo!)
     for (vx, vy, vs) in [(1.4, 3.8, 0.95), (-1.2, -2.4, 1.35)]:
         add_box(f"b2_vent_{vy}", (vs, vs, 0.68), (vx, vy, 5.65), mat_conc_dark, bevel=0.02, parent=b2)
         add_box(f"b2_vent_snow_{vy}", (vs * 1.04, vs * 1.04, 0.16), (vx, vy, 6.04), mat_snow_cap, bevel=0.04, parent=b2)
-    # Recessed garage/service doors along +X street wall (offset +4.33 so zero coplanar z-fighting with hull!)
     for gy in (-3.6, 2.8):
         add_box(f"b2_door_frame_{gy}", (0.24, 2.6, 2.8), (4.28, gy, 1.4), mat_conc_dark, bevel=0.015, parent=b2)
-        add_box(f"b2_door_in_{gy}", (0.14, 2.25, 2.55), (4.35, gy, 1.35), mat_win_dark, bevel=0.01, parent=b2)
+        add_box(f"b2_door_in_{gy}", (0.14, 2.25, 2.55), (4.36, gy, 1.35), mat_win_dark, bevel=0.01, parent=b2)
 
-    # 3. Right Side Overhanging Storefront Building (bld_right_shop: 9.0m wide x 15.0m deep x 8.2m tall, faces -X!)
+    # 3. Right Side Overhanging Storefront Building (bld_right_shop)
     b3 = bpy.data.objects.new("bld_right_shop", None)
     bpy.context.collection.objects.link(b3)
     add_box("b3_hull", (8.8, 14.8, 7.8), (0, 0, 3.9), mat_right_wall, bevel=0.04, parent=b3)
     add_box("b3_roof_trim", (9.2, 15.2, 0.34), (0, 0, 7.92), mat_brick_trim, bevel=0.025, parent=b3)
     add_box("b3_roof_snow", (9.1, 15.1, 0.30), (0, 0, 8.20), mat_snow_cap, bevel=0.08, segs=3, parent=b3)
-    # Crisp wide modern canopy overhanging the right sidewalk (-X) with bright snow cap!
     add_box("b3_canopy", (1.95, 15.0, 0.26), (-5.05, 0, 3.65), mat_brick_trim, bevel=0.02, parent=b3)
     add_box("b3_canopy_snow", (1.92, 14.9, 0.24), (-5.05, 0, 3.86), mat_snow_cap, bevel=0.07, segs=3, parent=b3)
     for wy in (-4.2, 0.0, 4.2):
-        add_box(f"b3_win_{wy}", (0.18, 2.8, 2.2), (-4.38, wy, 1.75), mat_win_dark, bevel=0.012, parent=b3)
+        add_box(f"b3_win_{wy}", (0.18, 2.8, 2.2), (-4.42, wy, 1.75), mat_win_dark, bevel=0.012, parent=b3)
 
     export_glb(os.path.join(OUT_DIR, "diorama_buildings.glb"))
+
+
+def export_glb(filepath):
+    bpy.ops.export_scene.gltf(
+        filepath=filepath,
+        export_format='GLB',
+        export_apply=True,
+        export_yup=True,
+        export_materials='EXPORT',
+        export_texcoords=True,
+        export_normals=True,
+    )
+    print("Exported:", filepath)
 
 
 if __name__ == "__main__":

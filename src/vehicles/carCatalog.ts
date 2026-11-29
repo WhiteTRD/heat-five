@@ -131,27 +131,27 @@ export const CAR_CATALOG: CarSpec[] = [
   },
   {
     id: 'r34',
-    name: 'Skyline GT-R R34',
-    subtitle: 'RB26DETT ATTESA AWD · Повний привід для асфальту й зрізок',
-    vibeTag: 'MIDNIGHT GODZILLA',
-    specBadge: 'AWD · RB26 TWIN-TURBO',
-    defaultPaintIdx: 1, // Bayside Blue
-    defaultNeonIdx: 1, // Cyan
-    width: 1.83,
-    length: 4.64,
+    name: '’94 Crown Sedan V8',
+    subtitle: '4.6L Modular V8 · Важкий класичний седан на м’якій гідропідвісці (Еталон)',
+    vibeTag: 'WINTER CRUISER ’94',
+    specBadge: 'RWD/AWD · 1540 KG · V8',
+    defaultPaintIdx: 0, // Вершковий Кремовий ’94
+    defaultNeonIdx: 0,
+    width: 1.84,
+    length: 4.76,
     chassisHeight: 0.48,
     cabinLength: 1.94,
     cabinOffsetZ: 0.18,
-    groundClearance: 0.11,
+    groundClearance: 0.13,
     wheelScale: 1.01,
-    massKg: 1460,
-    baseMaxSpeedMs: 33.0,
-    baseAccel: 12.2,
-    turnAgility: 4.00,
-    driftStability: 1.24,
-    offroadRetention: 0.88, // Повний привід ATTESA впевнено тягне на ґрунті та траві!
-    ramPower: 1.18,
-    uiStats: { speed: 10, drift: 8, offroad: 8, armor: 7 },
+    massKg: 1540,
+    baseMaxSpeedMs: 24.5, // ~88 км/год комфортна й вагома зимова швидкість у місті!
+    baseAccel: 8.6,
+    turnAgility: 3.72,
+    driftStability: 1.38,
+    offroadRetention: 0.86,
+    ramPower: 1.25,
+    uiStats: { speed: 8, drift: 9, offroad: 8, armor: 8 },
   },
 ];
 

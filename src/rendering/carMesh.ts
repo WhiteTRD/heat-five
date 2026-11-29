@@ -60,15 +60,19 @@ export class HeroCarRenderer {
     this.elevationGroup.add(this.wheelContainer);
 
     this.shadowMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.15, 5.05),
+      new THREE.PlaneGeometry(2.36, 5.25),
       new THREE.MeshBasicMaterial({
         map: createCarContactShadowTexture(),
         transparent: true,
         depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
       })
     );
     this.shadowMesh.rotation.x = -Math.PI / 2;
-    this.shadowMesh.position.y = 0.022;
+    this.shadowMesh.position.y = 0.048;
+    this.shadowMesh.renderOrder = 2;
     this.shadowMesh.layers.set(1);
     this.elevationGroup.add(this.shadowMesh);
 
@@ -221,7 +225,7 @@ export class HeroCarRenderer {
     const airLift = Math.max(0, car.airClearance);
     const airShrink = 1.0 / (1.0 + airLift * 0.18);
     this.shadowMesh.scale.set(this.baseShadowScale.x * airShrink, this.baseShadowScale.y * airShrink, 1);
-    (this.shadowMesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0.22, 0.78 * airShrink);
+    (this.shadowMesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0.28, 0.94 * airShrink);
 
     this.bodyPivot.rotation.z = car.bodyRoll;
     this.bodyPivot.rotation.x = car.bodyPitch;
@@ -236,7 +240,6 @@ export class HeroCarRenderer {
         const spin = this.activeDioramaCar.wheelSpinners[i];
         const baseY = this.activeDioramaCar.wheelBaseY[i];
         if (pivot) {
-          // У повернутій на 180° системі координат моделі: кут повороту керма відповідає +steerAngle навколо Y!
           if (i < 2) pivot.rotation.y = -car.steerAngle;
           pivot.position.y = baseY + wt.suspOffset;
         }
@@ -247,13 +250,14 @@ export class HeroCarRenderer {
         totalSnow += wt.snowCoat * 0.25;
       }
 
-      // Тактильне припорошення кузова снігом або болотом після глибоких кучугур!
-      const coat = Math.min(0.32, (totalMud * 0.8 + totalSnow * 0.45) * 0.45);
-      if (this.activeDioramaCar.bodyPaintMats.length > 0) {
+      // Делікатне припорошення фарби кузова снігом або болотом після глибоких кучугур!
+      const coat = Math.min(0.26, (totalMud * 0.75 + totalSnow * 0.40) * 0.42);
+      if (this.activeDioramaCar.paintHolders.length > 0) {
         const mudRatio = totalMud / Math.max(0.001, totalMud + totalSnow);
         this.tmpCoatColor.copy(SNOW_COAT_COLOR).lerp(MUD_COAT_COLOR, mudRatio);
-        for (const pm of this.activeDioramaCar.bodyPaintMats) {
-          pm.color.copy(this.basePaintColor).lerp(this.tmpCoatColor, coat);
+        for (const ph of this.activeDioramaCar.paintHolders) {
+          ph.uPaintColor.value.copy(this.basePaintColor).lerp(this.tmpCoatColor, coat);
+          if (ph.mirrorMat) ph.mirrorMat.color.copy(ph.uPaintColor.value);
         }
       }
     } else if (this.activeBuilt) {
@@ -310,15 +314,26 @@ export class HeroCarRenderer {
 
 export function createCarContactShadowTexture(): THREE.CanvasTexture {
   const shadowCanvas = document.createElement('canvas');
-  shadowCanvas.width = 64;
-  shadowCanvas.height = 128;
+  shadowCanvas.width = 128;
+  shadowCanvas.height = 256;
   const sctx = shadowCanvas.getContext('2d')!;
-  const sgrad = sctx.createRadialGradient(32, 64, 8, 32, 64, 30);
-  sgrad.addColorStop(0, 'rgba(18, 36, 40, 0.88)');
-  sgrad.addColorStop(0.68, 'rgba(22, 42, 46, 0.44)');
-  sgrad.addColorStop(1, 'rgba(22, 42, 46, 0)');
+  sctx.clearRect(0, 0, 128, 256);
+
+  // Глибока м'яка капсульна тінь під днищем і колесами авто (#071114 -> прозорість, 1:1 як у The Last Feather!)
+  sctx.save();
+  sctx.translate(64, 128);
+  sctx.scale(1.0, 2.05);
+  const sgrad = sctx.createRadialGradient(0, 0, 14, 0, 0, 58);
+  sgrad.addColorStop(0.0, 'rgba(6, 15, 18, 0.96)');
+  sgrad.addColorStop(0.55, 'rgba(9, 21, 25, 0.82)');
+  sgrad.addColorStop(0.80, 'rgba(14, 30, 34, 0.36)');
+  sgrad.addColorStop(1.0, 'rgba(14, 30, 34, 0.0)');
   sctx.fillStyle = sgrad;
-  sctx.fillRect(0, 0, 64, 128);
+  sctx.beginPath();
+  sctx.arc(0, 0, 58, 0, Math.PI * 2);
+  sctx.fill();
+  sctx.restore();
+
   const tex = new THREE.CanvasTexture(shadowCanvas);
   tex.needsUpdate = true;
   return tex;

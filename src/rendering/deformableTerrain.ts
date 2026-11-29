@@ -278,8 +278,8 @@ export class DeformableTerrainSystem {
           asphW /= s;
         }
 
-        // Невисокий тактильний східець тротуару та снігової подушки (+0.075 м — дає акуратну 1px лінію бордюру й легкий поштовх підвіски!)
-        const curbStep = smoothstep(sp.halfWidth + 0.05, sp.halfWidth + 0.38, dist) * 0.075;
+        // Відчутний тактильний східець бетонного тротуару (+0.11 м — дає приємний пружний «тук-тук» підвіски під час заїзду!)
+        const curbStep = smoothstep(sp.halfWidth + 0.04, sp.halfWidth + 0.34, dist) * 0.11;
         let baseH = curbStep * (1.0 - mudW * 0.5);
 
         let rutOff = 0;
@@ -458,10 +458,10 @@ export class DeformableTerrainSystem {
         const soft = this.softnessGrid[idx];
 
         if (soft < 0.08) {
-          const carry = Math.max(carriedMud * 0.85, carriedSnow * 0.65);
-          if (carry > 0.05 && dist <= tireHalfWidth * 1.25) {
-            const nextWear = Math.min(0.85, this.rutWearGrid[idx] + carry * dt * 4.5);
-            if (nextWear > this.rutWearGrid[idx] + 0.003) {
+          const carry = Math.max(carriedMud * 0.90, carriedSnow * 0.85);
+          if (carry > 0.04 && dist <= tireHalfWidth * 1.30) {
+            const nextWear = Math.min(0.88, this.rutWearGrid[idx] + carry * dt * 5.8);
+            if (nextWear > this.rutWearGrid[idx] + 0.002) {
               this.rutWearGrid[idx] = nextWear;
               this.writeTexelState(idx);
               this.texDirty = true;
@@ -470,18 +470,18 @@ export class DeformableTerrainSystem {
           continue;
         }
 
-        if (targetSink <= 0.004) continue;
+        const effectiveSink = Math.max(targetSink, soft * 0.055);
 
         if (dist <= tireHalfWidth * 1.28) {
           const profile = Math.cos((dist / (tireHalfWidth * 1.28)) * Math.PI * 0.5);
-          const desiredOffset = -Math.min(0.24, targetSink * (0.90 + slipRatio * 0.25)) * profile;
+          const desiredOffset = -Math.min(0.24, effectiveSink * (0.90 + slipRatio * 0.25)) * profile;
           if (desiredOffset < this.rutOffsetGrid[idx]) {
             this.rutOffsetGrid[idx] += (desiredOffset - this.rutOffsetGrid[idx]) * carveRate;
             anyModified = true;
           }
-          const wearTarget = Math.min(1.0, (0.62 + slipRatio * 0.38) * profile);
+          const wearTarget = Math.min(1.0, (0.58 + slipRatio * 0.42) * profile);
           if (wearTarget > this.rutWearGrid[idx]) {
-            this.rutWearGrid[idx] += (wearTarget - this.rutWearGrid[idx]) * Math.min(1, carveRate * 1.3);
+            this.rutWearGrid[idx] += (wearTarget - this.rutWearGrid[idx]) * Math.min(1, carveRate * 1.45);
             anyModified = true;
           }
         } else {
@@ -630,6 +630,14 @@ export class DeformableTerrainSystem {
               u2.y
             );
           }
+
+          // Органічні живописні мазки під кутом (без квадратної сітки floor()!) для природних пластів снігової каші!
+          float hfBlockyBrush(vec2 p) {
+            mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+            vec2 q1 = rot * p;
+            vec2 q2 = rot * (q1 * 2.15 + vec2(3.7, -1.9));
+            return hfNoise(q1) * 0.62 + hfNoise(q2) * 0.38;
+          }
           `
         )
         .replace(
@@ -648,38 +656,50 @@ export class DeformableTerrainSystem {
           float mudW = clamp(st.a, 0.0, 1.0);
           float asphW = clamp(1.0 - snowW - mudW, 0.0, 1.0);
 
-          float absAcross = abs(rd.g);
+          float signedAcross = rd.g;
+          float absAcross = abs(signedAcross);
           float roadHalfW = max(2.2, rd.b);
 
-          // Ілюстративні шуми без фоторяботи: подовжні мазки плуга вздовж вулиці + зерниста снігова каша на межі бордюру!
-          float nLong = hfNoise(vec2(vWorldPos.x * 5.2, vWorldPos.z * 0.55));
-          float nStipple = hfNoise(vWorldPos.xz * 7.8) * 0.65 + hfNoise(vWorldPos.xz * 19.5) * 0.35;
-          float nMacro = hfNoise(vWorldPos.xz * 0.35);
+          // М'які поздовжні мазки вологого асфальту + крупні гранчасті пласти снігової каші (як у The Last Feather!)
+          float nLong = hfNoise(vec2(vWorldPos.x * 3.8, vWorldPos.z * 0.42));
+          float nBrush = hfBlockyBrush(vec2(vWorldPos.x * 2.15, vWorldPos.z * 1.65));
+          float nMacro = hfNoise(vWorldPos.xz * 0.28) * 0.65 + hfNoise(vWorldPos.xz * 0.85) * 0.35;
 
-          // 1. МАТОВИЙ МОКРИЙ АСФАЛЬТ ЗИМОВОЇ ВУЛИЦІ (глибокий сланцево-петролевий #344b49 -> #496662 з поздовжніми слідами шин 1:1 як на фото!)
-          float tireBand = exp(-pow((absAcross - 1.25) / 0.52, 2.0)) + exp(-pow((absAcross - 0.15) / 0.35, 2.0)) * 0.35;
-          float longStreak = hfNoise(vec2(vWorldPos.x * 9.5, vWorldPos.z * 0.28));
-          vec3 wetAsphDark = vec3(0.036, 0.074, 0.070);
-          vec3 wetAsphSheen = vec3(0.076, 0.145, 0.138);
-          vec3 asphaltCol = mix(wetAsphDark, wetAsphSheen, clamp(tireBand * (0.45 + 0.55 * longStreak) + nMacro * 0.20, 0.0, 1.0));
+          // 1. ГЛИБОКИЙ ВОЛОГИЙ ЗИМОВИЙ АСФАЛЬТ (#2d4342 -> #476561) із темною водостічною канавкою вздовж лівого бордюру!
+          float tireBand = exp(-pow((absAcross - 1.35) / 0.60, 2.0)) + exp(-pow((absAcross - 0.15) / 0.40, 2.0)) * 0.30;
+          float longStreak = hfNoise(vec2(vWorldPos.x * 7.2, vWorldPos.z * 0.24));
+          vec3 wetAsphDark = vec3(0.029, 0.062, 0.060);
+          vec3 wetAsphSheen = vec3(0.072, 0.138, 0.132);
+          vec3 asphaltCol = mix(wetAsphDark, wetAsphSheen, clamp(tireBand * (0.42 + 0.58 * longStreak) + nMacro * 0.22, 0.0, 1.0));
 
-          // Сліди снігової каші від коліс фургона FERTALE біля перехрестя та живі сліди гравця!
-          vec2 vanTrackRel = vWorldPos.xz - vec2(0.85, -0.35);
-          float staticSlushPatch = exp(-dot(vanTrackRel, vanTrackRel) * 0.45) * step(0.54, nStipple);
-          float slushStreak = max(staticSlushPatch, step(0.40, rutWear + (nStipple - 0.5) * 0.30) * smoothstep(0.05, 0.35, rutWear));
-          asphaltCol = mix(asphaltCol, vec3(0.15, 0.25, 0.23), slushStreak * 0.72);
+          // Темна мокра смуга біля лівого бетонного бордюру (1:1 як уздовж лівого тротуару на референсі!)
+          float leftGutter = exp(-pow((signedAcross + (roadHalfW - 0.15)) / 0.24, 2.0));
+          asphaltCol = mix(asphaltCol, vec3(0.016, 0.036, 0.036), leftGutter * 0.72);
 
-          // 2. ТРАФАРЕТНА ГРАФІЧНА КРОМКА СНІГОВОЇ КАШІ ОБАБІЧ ДОРОГИ (різкий ступінчастий step() як на фото The Last Feather!)
-          float edgeBand = absAcross - (roadHalfW - 0.20);
-          float slushMaskOuter = step(0.0, edgeBand + (nStipple - 0.5) * 0.54 + (nLong - 0.5) * 0.32);
-          float slushMaskMid = step(-0.28, edgeBand + (nStipple - 0.5) * 0.68);
+          // Крупні мальовничі плями розкатаної снігової каші біля носа фургона FERTALE та від коліс гравця!
+          vec2 vanTrackRel = (vWorldPos.xz - vec2(1.15, -0.35)) * vec2(0.85, 0.65);
+          float staticSlushPatch = smoothstep(1.35, 0.35, length(vanTrackRel)) * smoothstep(0.46, 0.54, nBrush);
+          float slushStreak = max(staticSlushPatch, smoothstep(0.36, 0.46, rutWear + (nBrush - 0.5) * 0.34) * smoothstep(0.05, 0.35, rutWear));
+          asphaltCol = mix(asphaltCol, vec3(0.145, 0.245, 0.228), slushStreak * 0.76);
+
+          // 2. М'ЯКО-ГРАФІЧНА КРОМКА СНІГОВОЇ КАШІ: зліва чітка вздовж бетонного бордюру, справа — органічні пласти каші без піксельної драбинки!
+          float asymShift = signedAcross > 0.0 ? 0.28 : -0.42;
+          float edgeBand = absAcross - (roadHalfW - asymShift);
+          float brushJitter = (nBrush - 0.5) * (signedAcross > 0.0 ? 0.92 : 0.24) + (nLong - 0.5) * 0.22;
+          float slushMaskOuter = smoothstep(-0.04, 0.04, edgeBand + brushJitter);
+          float slushMaskMid = smoothstep(-0.36, -0.26, edgeBand + brushJitter * 1.15);
           float darkWetLip = (1.0 - slushMaskOuter) * slushMaskMid;
 
-          // 3. ЧИСТИЙ ШАВЛІЄВО-М'ЯТНИЙ СНІГ НА ТРОТУАРАХ ТА В ПРОВУЛКУ (sRGB #9fc4b2 на сонці, #6e9188 у тіні!)
-          vec3 cleanSnow = vec3(0.365, 0.565, 0.472) + (nMacro - 0.5) * 0.022;
-          float slabJoint = (1.0 - smoothstep(0.015, 0.042, abs(fract(vWorldPos.z * 0.42) - 0.5)))
-                          * smoothstep(roadHalfW + 0.35, roadHalfW + 0.85, absAcross);
-          cleanSnow = mix(cleanSnow, vec3(0.24, 0.39, 0.34), slabJoint * 0.22);
+          // 3. ЖИВИЙ М'ЯТНО-ШАВЛІЄВИЙ СНІГ ІЗ М'ЯКИМИ МАЗКАМИ НАМЕТІВ (не плаский однотонний пластик!)
+          vec3 snowShadeA = vec3(0.335, 0.530, 0.445);
+          vec3 snowShadeB = vec3(0.395, 0.600, 0.502);
+          vec3 cleanSnow = mix(snowShadeA, snowShadeB, nMacro);
+          float sidewalkCrust = smoothstep(0.63, 0.70, nBrush) * smoothstep(roadHalfW - 0.1, roadHalfW + 1.8, absAcross) * (1.0 - smoothstep(roadHalfW + 1.8, roadHalfW + 4.2, absAcross));
+          cleanSnow = mix(cleanSnow, vec3(0.255, 0.415, 0.372), sidewalkCrust * 0.38);
+
+          float slabJoint = (1.0 - smoothstep(0.014, 0.038, abs(fract(vWorldPos.z * 0.42) - 0.5)))
+                          * smoothstep(roadHalfW + 0.45, roadHalfW + 1.1, absAcross);
+          cleanSnow = mix(cleanSnow, vec3(0.25, 0.41, 0.36), slabJoint * 0.18);
 
           // Маленькі темні овальні сліди ніг у снігу біля пожежного гідранта та чавунного стовпчика справа!
           vec2 hydRel = vWorldPos.xz - vec2(3.85, 5.25);
@@ -693,25 +713,25 @@ export class DeformableTerrainSystem {
           }
 
           // Контрастна графічна колія у глибокому снігу (темна сльота на дні + біло-м'ятний буртик видавленого снігу!)
-          float crispSnowRut = smoothstep(0.16, 0.42, rutWear + (nStipple - 0.5) * 0.24);
+          float crispSnowRut = smoothstep(0.16, 0.42, rutWear + (nBrush - 0.5) * 0.24);
           float snowBermRidge = smoothstep(0.012, 0.055, rutOff);
           vec3 snowWithBerm = mix(cleanSnow, vec3(0.48, 0.69, 0.59), snowBermRidge * 0.75);
           vec3 snowFinal = mix(snowWithBerm, vec3(0.055, 0.115, 0.112), crispSnowRut * 0.92);
 
           // Застосовуємо трафаретну кромку каші вздовж бордюру
-          vec3 roadToSnow = mix(asphaltCol, vec3(0.024, 0.050, 0.048), darkWetLip * 0.82);
-          roadToSnow = mix(roadToSnow, vec3(0.20, 0.34, 0.30), (1.0 - slushMaskOuter) * step(-0.12, edgeBand + (nStipple - 0.5) * 0.50) * 0.82);
+          vec3 roadToSnow = mix(asphaltCol, vec3(0.020, 0.045, 0.044), darkWetLip * 0.86);
+          roadToSnow = mix(roadToSnow, vec3(0.19, 0.33, 0.29), (1.0 - slushMaskOuter) * step(-0.14, edgeBand + brushJitter * 0.85) * 0.82);
           vec3 winterStreetCol = mix(roadToSnow, snowFinal, clamp(snowW * 0.45 + slushMaskOuter * 0.65, 0.0, 1.0));
           if (snowW > 0.85) {
             winterStreetCol = snowFinal;
           }
 
           // 4. ІЛЮСТРАТИВНЕ ЗИМОВЕ ДЕПО З ТАЛИМ БОЛОТОМ (сніжні узбіччя -> трафаретний край торф'яної грязюки -> дзеркальні сланцеві калюжі!)
-          float depotSnowEdge = step(roadHalfW - 0.35, absAcross + (nStipple - 0.5) * 0.85);
+          float depotSnowEdge = step(roadHalfW - 0.35, absAcross + (nBrush - 0.5) * 0.85);
           vec3 matteMudDry = vec3(0.072, 0.064, 0.052);
           vec3 matteMudWet = vec3(0.028, 0.026, 0.022);
           vec3 mattePuddle = vec3(0.062, 0.118, 0.116);
-          float mudCut = smoothstep(0.15, 0.40, rutWear + (nStipple - 0.5) * 0.25);
+          float mudCut = smoothstep(0.15, 0.40, rutWear + (nBrush - 0.5) * 0.25);
           float puddleStep = step(0.065, -rutOff + (nMacro - 0.5) * 0.05) * mudCut;
           vec3 mudCore = mix(matteMudDry, matteMudWet, mudCut);
           mudCore = mix(mudCore, mattePuddle, puddleStep * 0.88);

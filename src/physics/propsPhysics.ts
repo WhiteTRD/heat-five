@@ -31,8 +31,15 @@ export interface StreetProp {
  * - Дорожні конуси біля тюнінг-майстерні, поворотів міста та в'їздів на трампліни
  * - Дерев'яні / дорожні бар'єри
  */
+export interface HydrantGeyser {
+  x: number;
+  z: number;
+  timer: number;
+}
+
 export class PropsPhysicsSystem {
   public props: StreetProp[] = [];
+  public geysers: HydrantGeyser[] = [];
   public recentHits = 0;
   public dirtyMatrices = true;
 
@@ -83,11 +90,18 @@ export class PropsPhysicsSystem {
       p.awake = false;
       p.sleepTimer = 0;
     }
+    this.geysers.length = 0;
     this.dirtyMatrices = true;
   }
 
   step(dt: number, car: VehiclePhysics): void {
     this.recentHits = 0;
+    for (let g = this.geysers.length - 1; g >= 0; g--) {
+      this.geysers[g].timer -= dt;
+      if (this.geysers[g].timer <= 0) {
+        this.geysers.splice(g, 1);
+      }
+    }
     let anyMoved = false;
     const carHitRadius = 1.46;
 
@@ -114,8 +128,13 @@ export class PropsPhysicsSystem {
             p.rvx = nz * launchSpeed * 0.95;
             p.rvy = (nx - nz) * 5.2;
             p.rvz = -nx * launchSpeed * 0.95;
+            const wasSleeping = !p.awake;
             p.awake = true;
             p.sleepTimer = 0;
+
+            if (wasSleeping && p.kind === 'prop_hydrant') {
+              this.geysers.push({ x: p.homeX, z: p.homeZ, timer: 9.0 });
+            }
 
             this.recentHits++;
             car.currentCombo += p.kind === 'picket_fence' ? 25 : p.kind === 'barrier' ? 35 : 15;

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { HydrantGeyser } from '../physics/propsPhysics';
 import { CollisionEvent, VehiclePhysics } from '../physics/vehiclePhysics';
 import { WeatherPreset } from '../world/weatherPresets';
 
@@ -245,7 +246,8 @@ export class VfxSystem {
     weather: WeatherPreset,
     _tailL?: THREE.Vector3,
     tailR?: THREE.Vector3,
-    _neonHex = 0x000000
+    _neonHex = 0x000000,
+    geysers?: HydrantGeyser[]
   ): void {
     const sinY = Math.sin(car.yaw);
     const cosY = Math.cos(car.yaw);
@@ -255,8 +257,57 @@ export class VfxSystem {
     const rightZ = -sinY;
 
     this.emitTimer += dt;
-    if (this.emitTimer >= 0.026 && !car.isAirborne) {
+    if (this.emitTimer >= 0.024 && !car.isAirborne) {
       this.emitTimer = 0;
+
+      // Аеродинамічний вихор снігового пилу за кормою авто на швидкості (як вихор снігу у @dwhitedesign!)
+      if (car.speedKmh > 26 && (car.dominantBiome === 'snow_verge' || Math.abs(car.x) > 1.8)) {
+        const eddySign = Math.random() > 0.5 ? 1 : -1;
+        this.spawnMist(
+          car.x + backX * 2.55 + rightX * eddySign * (0.55 + Math.random() * 0.45),
+          car.y + 0.22,
+          car.z + backZ * 2.55 + rightZ * eddySign * (0.55 + Math.random() * 0.45),
+          -rightX * eddySign * 1.4 + backX * 0.8 + car.vx * 0.25,
+          0.42 + Math.random() * 0.35,
+          -rightZ * eddySign * 1.4 + backZ * 0.8 + car.vz * 0.25,
+          0xbcdbd0,
+          0.45,
+          1.75,
+          0.52,
+          0.35
+        );
+      }
+
+      // Фонтани холодної води зі збитих пожежних гідрантів!
+      if (geysers && geysers.length > 0) {
+        for (const g of geysers) {
+          const power = Math.min(1.0, g.timer / 2.0);
+          this.spawnDroplet(
+            g.x + (Math.random() - 0.5) * 0.14,
+            0.25,
+            g.z + (Math.random() - 0.5) * 0.14,
+            (Math.random() - 0.5) * 1.8,
+            (7.2 + Math.random() * 2.6) * power,
+            (Math.random() - 0.5) * 1.8,
+            0xccebe0,
+            1.15,
+            0.78
+          );
+          this.spawnMist(
+            g.x + (Math.random() - 0.5) * 0.25,
+            0.45 + Math.random() * 1.6 * power,
+            g.z + (Math.random() - 0.5) * 0.25,
+            (Math.random() - 0.5) * 1.1,
+            2.4 * power,
+            (Math.random() - 0.5) * 1.1,
+            0xd4f0e6,
+            0.38,
+            1.45,
+            0.45,
+            1.2
+          );
+        }
+      }
 
       for (let i = 0; i < 4; i++) {
         const w = car.wheels[i];

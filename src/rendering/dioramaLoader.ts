@@ -8,12 +8,17 @@ export interface DioramaAssetBundle {
   buildingsScene: THREE.Group;
 }
 
+export interface PaintUniformHolder {
+  uPaintColor: { value: THREE.Color };
+  mirrorMat?: THREE.MeshStandardMaterial;
+}
+
 export interface InstantiatedDioramaCar {
   root: THREE.Group;
   wheelPivots: [THREE.Group | null, THREE.Group | null, THREE.Group | null, THREE.Group | null];
   wheelSpinners: [THREE.Group | null, THREE.Group | null, THREE.Group | null, THREE.Group | null];
   wheelBaseY: [number, number, number, number];
-  bodyPaintMats: THREE.MeshStandardMaterial[];
+  paintHolders: PaintUniformHolder[];
   tailLightMats: THREE.MeshStandardMaterial[];
   headLightMats: THREE.MeshStandardMaterial[];
 }
@@ -49,10 +54,6 @@ export function loadDioramaBundle(): Promise<DioramaAssetBundle> {
   return cachedDioramaPromise;
 }
 
-/**
- * Будує чисту матову зимову карту оточення (PMREM) у м'ятно-евкаліптових тонах,
- * щоб лобове скло та люк седана давали делікатний бірюзовий відблиск неба 1:1 як на референсному фото!
- */
 export function buildDioramaWinterEnvMap(renderer: THREE.WebGLRenderer): THREE.Texture {
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envScene = new THREE.Scene();
@@ -60,15 +61,15 @@ export function buildDioramaWinterEnvMap(renderer: THREE.WebGLRenderer): THREE.T
   const domeGeo = new THREE.SphereGeometry(40, 24, 16);
   const pos = domeGeo.getAttribute('position');
   const cols = new Float32Array(pos.count * 3);
-  const cTop = new THREE.Color(0x9fc4b4);
-  const cMid = new THREE.Color(0x587a74);
-  const cBot = new THREE.Color(0x1f3438);
+  const cTop = new THREE.Color(0xa6cbb9);
+  const cMid = new THREE.Color(0x527570);
+  const cBot = new THREE.Color(0x16282c);
   const tmp = new THREE.Color();
 
   for (let i = 0; i < pos.count; i++) {
     const ny = pos.getY(i) / 40;
     if (ny >= 0) {
-      tmp.copy(cMid).lerp(cTop, Math.pow(ny, 0.75));
+      tmp.copy(cMid).lerp(cTop, Math.pow(ny, 0.72));
     } else {
       tmp.copy(cMid).lerp(cBot, Math.min(1, -ny * 1.4));
     }
@@ -87,9 +88,6 @@ export function buildDioramaWinterEnvMap(renderer: THREE.WebGLRenderer): THREE.T
   return rt.texture;
 }
 
-/**
- * Готує тактильні матові матеріали на клонованому об'єкті діорами (castShadow + receiveShadow + чиста матова поверхня без шуму)
- */
 export function prepareDioramaClone(src: THREE.Object3D, castShadow = true, receiveShadow = true): THREE.Object3D {
   const clone = src.clone(true);
   clone.traverse((obj) => {
@@ -102,7 +100,9 @@ export function prepareDioramaClone(src: THREE.Object3D, castShadow = true, rece
 }
 
 /**
- * Інстанціює Blender .glb авто (90s Седан або фургон Step-Van) із окремими 4 колесами для рулювання, обертання й підвіски!
+ * Інстанціює суцільний 2K-текстурований .glb автомобіль:
+ * - uPaintColor фарбує ТІЛЬКИ лакований кузов (зберігаючи 100% чистими скло, кермо, ущільнювачі, фари та поворотники!).
+ * - roughnessMap зберігається 1:1 (глянцеве скло 0.13 + сатиновий лак кузова 0.68).
  */
 export function instantiateDioramaVehicle(
   template: THREE.Group,
@@ -112,15 +112,13 @@ export function instantiateDioramaVehicle(
 ): InstantiatedDioramaCar {
   const outerRoot = new THREE.Group();
   const modelRoot = template.clone(true);
-  // У Blender ніс авто спрямований у -Y (у glTF це +Z), тому повертаємо модель на 180°, щоб перед збігався з -Z фізики Three.js!
   modelRoot.rotation.y = Math.PI;
   outerRoot.add(modelRoot);
 
-  const bodyPaintMats: THREE.MeshStandardMaterial[] = [];
+  const paintHolders: PaintUniformHolder[] = [];
   const tailLightMats: THREE.MeshStandardMaterial[] = [];
   const headLightMats: THREE.MeshStandardMaterial[] = [];
 
-  // Після повороту на 180°: Blender wheel_fr опиняється спереду зліва (-X, -Z = FL), а wheel_fl — спереду справа (+X, -Z = FR)!
   const wheelNames = ['wheel_fr', 'wheel_fl', 'wheel_rr', 'wheel_rl'];
   const wheelPivots: [THREE.Group | null, THREE.Group | null, THREE.Group | null, THREE.Group | null] = [
     null,
@@ -145,20 +143,45 @@ export function instantiateDioramaVehicle(
     const srcMat = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial;
     if (!srcMat) return;
     const mat = srcMat.clone();
-    mat.envMapIntensity = 0.28;
+
+    if (mat.map) {
+      mat.map.anisotropy = 8;
+    }
+    mat.envMapIntensity = mat.roughnessMap ? 0.55 : 0.25;
     const nm = (mat.name || '').toLowerCase();
 
-    if (nm.includes('carbodypaint') || (overridePaint && nm.includes('vanpaint'))) {
-      if (overridePaint) {
-        mat.color.setHex(paintHex);
+    if (nm.includes('carbodypaintmirror')) {
+      const uPaintColor = { value: new THREE.Color(paintHex) };
+      if (overridePaint) mat.color.copy(uPaintColor.value);
+      paintHolders.push({ uPaintColor, mirrorMat: mat });
+    } else if (nm.includes('carbodypaint') || (overridePaint && nm.includes('vanpaint'))) {
+      mat.color.setHex(0xffffff);
+      if (mat.roughnessMap) {
+        mat.roughness = 1.0;
       }
-      mat.roughness = 0.78;
-      mat.metalness = 0.04;
-      bodyPaintMats.push(mat);
-    } else if (nm.includes('taillight')) {
-      tailLightMats.push(mat);
-    } else if (nm.includes('headlight')) {
-      headLightMats.push(mat);
+      if (overridePaint) {
+        const uPaintColor = { value: new THREE.Color(paintHex) };
+        mat.onBeforeCompile = (shader) => {
+          shader.uniforms.uPaintColor = uPaintColor;
+          shader.fragmentShader = shader.fragmentShader
+            .replace(
+              '#include <common>',
+              `#include <common>
+              uniform vec3 uPaintColor;`
+            )
+            .replace(
+              '#include <map_fragment>',
+              `#include <map_fragment>
+              // Фарбуємо лише світлі нейтральні ділянки фарби кузова, залишаючи скло, гуму та оптику недоторканими!
+              float minCh = min(diffuseColor.r, min(diffuseColor.g, diffuseColor.b));
+              float maxCh = max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b));
+              float paintMask = smoothstep(0.45, 0.78, minCh) * (1.0 - smoothstep(0.08, 0.24, maxCh - minCh));
+              diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * uPaintColor, paintMask);`
+            );
+        };
+        mat.customProgramCacheKey = () => 'diorama-2k-car-paint-v1';
+        paintHolders.push({ uPaintColor });
+      }
     }
     m.material = mat;
   });
@@ -187,7 +210,6 @@ export function instantiateDioramaVehicle(
     wheelBaseY[i] = steerPivot.position.y;
   }
 
-  // Піднімаємо/опускаємо лише кузов відносно коліс (Stance vs Rally кліренс!)
   if (rideDeltaY !== 0) {
     const mainRoot = modelRoot.children[0] ?? modelRoot;
     for (const child of mainRoot.children) {
@@ -202,7 +224,7 @@ export function instantiateDioramaVehicle(
     wheelPivots,
     wheelSpinners,
     wheelBaseY,
-    bodyPaintMats,
+    paintHolders,
     tailLightMats,
     headLightMats,
   };

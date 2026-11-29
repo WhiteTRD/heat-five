@@ -16,11 +16,11 @@ export interface StyleGradeController {
 }
 
 /**
- * Фірмовий графічно-ілюстративний постпроцес діорами (1:1 The Last Feather):
- * 1) Надчіткий 1px чорнильний контур (Roberts Cross по апаратній глибині + нормалям фасок):
- *    обводить силуети машин, люк на даху, стійки вікон, ребра даху фургона FERTALE, карнизи будівель, гідранти й бордюри!
- * 2) М'яке контактне затінення SSAO у холодних евкаліптово-бірюзових тонах під авто, біля бордюрів та в коліях снігу.
- * 3) Точна денна зимова кольорокорекція: м'ятно-шавлієвий сніг (#9fc4b2), евкаліптові тіні (#7a9e94) та теплий кремовий седан (#faf3bf) без чорних провалів!
+ * Постпроцес діорами без піксельних «сходинок» на капотах (1:1 The Last Feather):
+ * 1) Дворівневе м'яке контактне затінення SSAO (глибока тінь під колесами, бордюрами й карнизами).
+ * 2) Делікатний антиаліасований контур ТІЛЬКИ на зовнішніх силуетах об'єктів (стрибок глибини > 0.35 м) —
+ *    нуль пунктирних артефактів на плавних гранях авто, адже шви кузова намальовані на чистій 2K UV-текстурі!
+ * 3) Зимова атмосферна димка вдалині (верхня частина вулиці м'яко тане в холодному повітрі як на фото!).
  */
 export function createStyleGradePass(_initialStyle: ArtStyleId = 'painterly_gouache'): StyleGradeController {
   const shader = {
@@ -32,7 +32,7 @@ export function createStyleGradePass(_initialStyle: ArtStyleId = 'painterly_goua
       uHasNormal: { value: 0.0 },
       uTexel: { value: new THREE.Vector2(1 / 1440, 1 / 820) },
       uCameraNear: { value: 3.5 },
-      uCameraFar: { value: 195.0 },
+      uCameraFar: { value: 210.0 },
       uTime: { value: 0 },
     },
     vertexShader: /* glsl */ `
@@ -80,75 +80,73 @@ export function createStyleGradePass(_initialStyle: ArtStyleId = 'painterly_goua
           float centerDist = readEyeDist(vUv);
 
           if (centerDist < uCameraFar * 0.96) {
-            // 1. М'ЯКЕ АПАРАТНЕ КОНТАКТНЕ ЗАТІНЕННЯ SSAO (евкаліптово-сланцева глибина під днищем авто, бордюрами й гідрантами!)
+            // 1. ДВОРІВНЕВЕ М'ЯКЕ КОНТАКТНЕ ЗАТІНЕННЯ SSAO (глибокі кути під авто, біля бордюрів, гідрантів і стін!)
             float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-            float aoAcc = 0.0;
-            vec2 radUv = vec2(0.62 / max(6.0, centerDist)) * vec2(uTexel.y / max(0.0001, uTexel.x), 1.0);
+            float aoTight = 0.0;
+            float aoWide = 0.0;
+            vec2 aspect = vec2(uTexel.y / max(0.0001, uTexel.x), 1.0);
+            vec2 radTight = vec2(0.42 / max(6.0, centerDist)) * aspect;
+            vec2 radWide  = vec2(1.25 / max(6.0, centerDist)) * aspect;
 
             for (int i = 0; i < 8; i++) {
               float fi = (float(i) + 0.5) / 8.0;
               float ang = float(i) * 2.3999632 + ign * 6.2831853;
-              vec2 off = vec2(cos(ang), sin(ang)) * radUv * sqrt(fi);
-              float sDist = readEyeDist(vUv + off);
-              float dz = centerDist - sDist;
-              float inCrevice = smoothstep(0.035, 0.24, dz) * (1.0 - smoothstep(0.65, 1.55, dz));
-              aoAcc += inCrevice;
+              vec2 dir = vec2(cos(ang), sin(ang)) * sqrt(fi);
+
+              float dzT = centerDist - readEyeDist(vUv + dir * radTight);
+              aoTight += smoothstep(0.025, 0.18, dzT) * (1.0 - smoothstep(0.45, 1.15, dzT));
+
+              float dzW = centerDist - readEyeDist(vUv + dir * radWide);
+              aoWide += smoothstep(0.08, 0.48, dzW) * (1.0 - smoothstep(1.2, 2.8, dzW));
             }
 
-            float ao = clamp(1.0 - (aoAcc / 8.0) * 0.62, 0.58, 1.0);
-            vec3 aoTint = mix(vec3(0.46, 0.61, 0.59), vec3(1.0), ao);
+            float ao = clamp(1.0 - (aoTight / 8.0) * 0.52 - (aoWide / 8.0) * 0.34, 0.44, 1.0);
+            vec3 aoTint = mix(vec3(0.32, 0.48, 0.47), vec3(1.0), ao);
             col *= aoTint;
 
-            // 2. ТОНКИЙ 1PX ЧОРНИЛЬНИЙ КОНТУР АРХІТЕКТУРНОЇ ІЛЮСТРАЦІЇ (Roberts Cross 4-tap = без товстого розмиття!)
-            vec2 h = uTexel * 0.68;
+            // 2. ЧИСТИЙ ЗОВНІШНІЙ СИЛУЕТНИЙ КОНТУР (ЛИШЕ на реальних перепадах глибини > 0.35 м, нуль сходинок на капоті!)
+            vec2 h = uTexel * 0.62;
             float dTL = readEyeDist(vUv + vec2(-h.x,  h.y));
             float dBR = readEyeDist(vUv + vec2( h.x, -h.y));
             float dTR = readEyeDist(vUv + vec2( h.x,  h.y));
             float dBL = readEyeDist(vUv + vec2(-h.x, -h.y));
 
-            vec3 nCenter = vec3(0.0, 0.0, 1.0);
-            float normEdge = 0.0;
+            float grazingScale = 0.65;
             if (uHasNormal > 0.5) {
-              nCenter = readViewNormal(vUv);
-              vec3 nTL = readViewNormal(vUv + vec2(-h.x,  h.y));
-              vec3 nBR = readViewNormal(vUv + vec2( h.x, -h.y));
-              vec3 nTR = readViewNormal(vUv + vec2( h.x,  h.y));
-              vec3 nBL = readViewNormal(vUv + vec2(-h.x, -h.y));
-              float nDiff = length(nTL - nBR) + length(nTR - nBL);
-              normEdge = smoothstep(0.42, 0.92, nDiff);
+              vec3 nC = readViewNormal(vUv);
+              grazingScale = clamp(abs(nC.z), 0.18, 1.0);
             }
 
-            // Компенсація кута нахилу площини, щоб рівний асфальт і сніг ніколи не давали хибних ліній!
-            float grazingScale = clamp(abs(nCenter.z), 0.22, 1.0);
-            float depthDiff = (abs(dTL - dBR) + abs(dTR - dBL)) * grazingScale / max(1.0, centerDist);
-            float depthEdge = smoothstep(0.011, 0.026, depthDiff);
+            float worldJump = (abs(dTL - dBR) + abs(dTR - dBL)) * grazingScale;
+            float silEdge = smoothstep(0.36, 0.85, worldJump) * (1.0 - smoothstep(85.0, 155.0, centerDist));
+            vec3 inkLinear = vec3(0.006, 0.016, 0.020);
+            col = mix(col, inkLinear, silEdge * 0.48);
 
-            float distFade = 1.0 - smoothstep(75.0, 145.0, centerDist);
-            float inkMask = max(depthEdge, normEdge * 0.72) * distFade;
-
-            // Темне петролево-чорнильне перо (~sRGB #142529), яке делікатно обводить силуети та грані!
-            vec3 inkLinear = vec3(0.0068, 0.0185, 0.0225);
-            col = mix(col, inkLinear, inkMask * 0.76);
+            // 3. ЗИМОВА АТМОСФЕРНА ДИМКА ВДАЛИНІ (верхня частина проспекту м'яко тане в морозному повітрі 1:1 як на фото!)
+            float mistFactor = smoothstep(50.0, 102.0, centerDist) * 0.34;
+            // Лінійний еквівалент м'якого туманно-шавлієвого серпанку #8aaea2
+            vec3 winterMistLinear = vec3(0.255, 0.425, 0.365);
+            col = mix(col, winterMistLinear, mistFactor);
           }
         }
 
-        // 3. КОЛЬОРОКОРЕКЦІЯ РЕФЕРЕНСУ: холодна м'ятно-евкаліптова тінь + теплий вершковий глянець кремового авто!
+        // 4. ФІРМОВА КОЛЬОРОКОРЕКЦІЯ РЕФЕРЕНСУ: глибокі холодні петролеві тіні + м'ятний сніг + теплий вершковий седан!
         float lum = dot(col, vec3(0.299, 0.587, 0.114));
-        vec3 coolMintShadow = vec3(0.90, 1.02, 0.98);
-        vec3 warmCreamLight = vec3(1.02, 1.00, 0.95);
-        col *= mix(coolMintShadow, warmCreamLight, smoothstep(0.08, 0.58, lum));
+        vec3 deepTealShadow = vec3(0.86, 1.00, 0.99);
+        vec3 warmCreamLight = vec3(1.03, 1.00, 0.94);
+        col *= mix(deepTealShadow, warmCreamLight, smoothstep(0.05, 0.52, lum));
 
-        // Дуже легка оптична віньєтка телефото-лінзи
+        // М'яка атмосферна віньєтка по кутах кадру (дає глибину й камерність як на постері The Last Feather!)
         vec2 centered = vUv - 0.5;
-        float vig = smoothstep(0.18, 0.78, dot(centered, centered)) * 0.12;
-        col = mix(col, col * vec3(0.76, 0.84, 0.83), vig);
+        float vig = smoothstep(0.14, 0.74, dot(centered, centered)) * 0.22;
+        col = mix(col, col * vec3(0.66, 0.78, 0.77), vig);
 
-        // Оксамитова матова точка чорного (~sRGB #132226) — жодного випаленого #000000!
-        vec3 matteToe = vec3(0.0060, 0.0155, 0.0190);
+        // Оксамитова матова точка чорного (~sRGB #0f1d21)
+        vec3 matteToe = vec3(0.0042, 0.0118, 0.0150);
         col = matteToe + col * (vec3(1.0) - matteToe * 0.5);
 
-        // Надтонке паперове зерно ілюстрації
-        float grain = (hash12(gl_FragCoord.xy + fract(uTime) * 59.0) - 0.5) * 0.004;
+        // Тонке живе кінозерно (прибирає стерильну «комп'ютерність» 3D-полігонів!)
+        float grain = (hash12(gl_FragCoord.xy + fract(uTime) * 59.0) - 0.5) * 0.0065;
         col = max(vec3(0.0), col + grain);
 
         gl_FragColor = vec4(col, baseSample.a);

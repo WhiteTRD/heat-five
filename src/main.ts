@@ -556,7 +556,8 @@ function frame(now: number): void {
     currentWeather(),
     carRenderer.tailWorldL,
     carRenderer.tailWorldR,
-    activeNeon.intensity > 0 ? activeNeon.hex : 0
+    activeNeon.intensity > 0 ? activeNeon.hex : 0,
+    propsPhysics.geysers
   );
   cameraRig.update(rawDt, carPhysics);
   sound.update(carPhysics, ctrl, frameConeHits);

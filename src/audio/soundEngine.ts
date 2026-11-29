@@ -289,6 +289,10 @@ export class ProceduralSoundEngine {
       if (coneHits > 0) {
         this.playImpulse(340 + Math.random() * 120, 0.05, Math.min(0.16, coneHits * 0.06));
       }
+      if (car.suspensionThump > 0.16) {
+        this.playImpulse(76 + Math.random() * 22, 0.085, Math.min(0.20, car.suspensionThump * 0.18));
+        car.suspensionThump = 0;
+      }
     } catch {
       // safe fallback
     }

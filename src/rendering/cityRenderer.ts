@@ -73,27 +73,64 @@ export class CityDistrictRenderer {
       }
     }
 
-    // 2. Припарковані фургони доставки FERTALE з контактними тінями під днищем
+    // 1b. Рівний міський бетонний бордюр уздовж лівого тротуару (1:1 як чітка графічна лінія лівого тротуару на фото The Last Feather!)
+    const curbSideMat = new THREE.MeshStandardMaterial({
+      color: 0x45605c,
+      roughness: 0.88,
+      metalness: 0.03,
+    });
+    const curbTopSnowMat = new THREE.MeshStandardMaterial({
+      color: 0x99bfb0,
+      roughness: 0.90,
+      metalness: 0.01,
+    });
+    const curbSegGeo = new THREE.BoxGeometry(0.22, 0.14, 2.32);
+    const curbCapGeo = new THREE.BoxGeometry(0.20, 0.035, 2.26);
+    for (let z = -34; z <= 34; z += 2.36) {
+      const sideX = -3.55;
+      const gh = this.terrain.sampleAt(sideX, z).baseHeight;
+      const cStone = new THREE.Mesh(curbSegGeo, curbSideMat);
+      cStone.position.set(sideX, gh + 0.025, z);
+      cStone.castShadow = true;
+      cStone.receiveShadow = true;
+      this.staticArchGroup.add(cStone);
+
+      const cCap = new THREE.Mesh(curbCapGeo, curbTopSnowMat);
+      cCap.position.set(sideX - 0.02, gh + 0.10, z);
+      cCap.receiveShadow = true;
+      this.staticArchGroup.add(cCap);
+    }
+
+    // 2. Припарковані фургони доставки FERTALE з глибокими контактними тінями поверх рельєфу
     const vanShadowTex = createCarContactShadowTexture();
-    const vanShadowGeo = new THREE.PlaneGeometry(2.45, 5.65);
+    const vanShadowGeo = new THREE.PlaneGeometry(2.65, 5.95);
     const vanShadowMat = new THREE.MeshBasicMaterial({
       map: vanShadowTex,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.92,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
     });
 
     for (const pc of this.layout.parkedCars) {
       const van = instantiateDioramaVehicle(bundle.stepVanScene, pc.bodyColor, 0, false);
-      const baseH = this.terrain.sampleAt(pc.x, pc.z).baseHeight;
-      van.root.position.set(pc.x, baseH + 0.01, pc.z);
+      const hC = this.terrain.sampleAt(pc.x, pc.z).baseHeight;
+      const hF = this.terrain.sampleAt(pc.x - Math.sin(pc.yaw) * 2.1, pc.z - Math.cos(pc.yaw) * 2.1).baseHeight;
+      const hR = this.terrain.sampleAt(pc.x + Math.sin(pc.yaw) * 2.1, pc.z + Math.cos(pc.yaw) * 2.1).baseHeight;
+      const seatH = (hF + hR) * 0.5;
+      const shadowH = Math.max(hC, hF, hR);
+
+      van.root.position.set(pc.x, seatH + 0.01, pc.z);
       van.root.rotation.y = pc.yaw;
       this.staticArchGroup.add(van.root);
 
       const vShadow = new THREE.Mesh(vanShadowGeo, vanShadowMat);
       vShadow.rotation.x = -Math.PI * 0.5;
       vShadow.rotation.z = pc.yaw;
-      vShadow.position.set(pc.x, baseH + 0.024, pc.z);
+      vShadow.position.set(pc.x, shadowH + 0.036, pc.z);
+      vShadow.renderOrder = 2;
       vShadow.layers.set(1);
       this.staticArchGroup.add(vShadow);
     }

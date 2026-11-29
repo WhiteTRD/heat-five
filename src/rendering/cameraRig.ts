@@ -44,17 +44,17 @@ export class TactileCameraRig {
 
   constructor(aspect: number) {
     this.aspect = aspect;
-    this.camera = new THREE.PerspectiveCamera(18.2, aspect, 3.5, 195);
-    this.camera.position.set(5.4, 34.5, 26.8);
+    this.camera = new THREE.PerspectiveCamera(18.4, aspect, 4.0, 210);
+    this.camera.position.set(6.4, 41.0, 32.2);
   }
 
   public snapToCar(car: VehiclePhysics): void {
     this.smoothFollowYaw = car.yaw;
     this.smoothCarY = car.y;
     if (this.mode === 'aerial') {
-      // На старті (-1.25, +1.55) фокус лягає точно в центр перестрілки седана й фургона FERTALE (+0.10, 0.00)!
-      this.smoothLookX = car.x + 1.35;
-      this.smoothLookZ = car.z - 1.55;
+      // На старті (-1.45, +1.85) фокус плавно охоплює всю сцену вулиці між седаном і фургоном FERTALE без ривка під час старту!
+      this.smoothLookX = car.x + 1.15;
+      this.smoothLookZ = car.z - 1.35;
     } else {
       const initAhead = this.mode === 'offroad' ? 4.0 : 5.4;
       this.smoothLookX = car.x - Math.sin(car.yaw) * initAhead;
@@ -174,24 +174,24 @@ export class TactileCameraRig {
     }
 
     if (this.mode === 'aerial') {
-      // 1:1 ТЕЛЕФОТО-ДІОРАМА: фіксований світовий азимут (+13.6° нахил вулиці вправо-вгору) + плавне випередження за ходом руху!
-      const portraitMult = this.aspect < 0.9 ? 1.28 : 1.0;
-      const moveLead = Math.min(1.0, car.speedMs / 6.0);
-      const leadX = (1.0 - moveLead) * 1.35 + moveLead * (car.vx * 0.22);
-      const leadZ = (1.0 - moveLead) * -1.55 + moveLead * (car.vz * 0.22);
+      // 1:1 ТЕЛЕФОТО-ДІОРАМА З М'ЯКИМ ПРУЖИННИМ ВЕДЕННЯМ (нуль бічного смикання при натисканні W, широка оглядовість вулиці!)
+      const portraitMult = this.aspect < 0.9 ? 1.25 : 1.0;
+      const restingBias = Math.exp(-car.speedMs * 0.35);
+      const leadX = restingBias * 1.15 + car.vx * 0.28;
+      const leadZ = restingBias * -1.35 + car.vz * 0.28;
 
       const targetLookX = car.x + leadX + shakeX;
       const targetLookZ = car.z + leadZ + shakeZ;
-      this.smoothLookX += (targetLookX - this.smoothLookX) * Math.min(1, dt * 7.5);
-      this.smoothLookZ += (targetLookZ - this.smoothLookZ) * Math.min(1, dt * 7.5);
+      this.smoothLookX += (targetLookX - this.smoothLookX) * Math.min(1, dt * 5.2);
+      this.smoothLookZ += (targetLookZ - this.smoothLookZ) * Math.min(1, dt * 5.2);
 
-      const zoomOut = 1.0 + Math.min(0.18, car.speedKmh / 240);
+      const zoomOut = 1.0 + Math.min(0.14, car.speedKmh / 220);
       const scaleDist = portraitMult * zoomOut;
 
       this.camera.position.set(
-        this.smoothLookX + 5.3 * scaleDist,
-        this.smoothCarY + 0.55 + 34.0 * scaleDist,
-        this.smoothLookZ + 26.8 * scaleDist
+        this.smoothLookX + 6.3 * scaleDist,
+        this.smoothCarY + 0.55 + 40.2 * scaleDist,
+        this.smoothLookZ + 31.6 * scaleDist
       );
       this.camera.up.set(0, 1, 0);
       this.lookTarget.set(this.smoothLookX, this.smoothCarY + 0.55, this.smoothLookZ);
