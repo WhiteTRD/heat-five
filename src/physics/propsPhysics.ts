@@ -2,7 +2,7 @@ import { SeededRNG } from '../core/rng';
 import { CityDistrictLayout } from '../world/cityLayout';
 import { VehiclePhysics } from './vehiclePhysics';
 
-export type StreetPropKind = 'cone' | 'barrier';
+export type StreetPropKind = 'cone' | 'barrier' | 'picket_fence';
 
 export interface StreetProp {
   kind: StreetPropKind;
@@ -27,8 +27,10 @@ export interface StreetProp {
 }
 
 /**
- * Розставляє акуратні Г-подібні та дворядні групи воксельних помаранчевих конусів
- * по кутах тротуарів і узбіччях — точнісінько як у сцені @fuzzwaa!
+ * Інтерактивні об'єкти світу:
+ * - Пробивний білий дерев'яний штакетник вздовж Гольф-клубу (можна красиво знести паркани і влетіти на фервей!)
+ * - Дорожні конуси біля тюнінг-майстерні, поворотів міста та в'їздів на трампліни
+ * - Дерев'яні / дорожні бар'єри
  */
 export class PropsPhysicsSystem {
   public props: StreetProp[] = [];
@@ -38,61 +40,58 @@ export class PropsPhysicsSystem {
   constructor(layout: CityDistrictLayout, seed = 90210) {
     const rng = new SeededRNG(seed);
 
-    for (const b of layout.buildings) {
-      // Дворядні та Г-подібні групи конусів уздовж кутів тротуарів як на скріншоті @fuzzwaa
-      const cornerGroups: [number, number, number, number][] = [
-        [b.sidewalkMaxX - 1.2, b.sidewalkMaxZ - 1.2, -1, -1],
-        [b.sidewalkMinX + 1.2, b.sidewalkMaxZ - 1.2, 1, -1],
-        [b.sidewalkMaxX - 1.2, b.sidewalkMinZ + 1.2, -1, 1],
-        [b.sidewalkMinX + 1.2, b.sidewalkMinZ + 1.2, 1, 1],
-      ];
+    // 1. Секції білого дерев'яного штакетника гольф-клубу (1:1 як на ілюстрації №1!)
+    for (const fs of layout.fenceSpawns) {
+      this.addProp('picket_fence', fs.x, fs.z, fs.yaw, 0.88);
+    }
 
-      for (const [cx, cz, dirX, dirZ] of cornerGroups) {
-        if (rng.next() < 0.78) {
-          // L-подібний або подвійний ряд на куті тротуару/дороги
-          const armLen = rng.int(3, 5);
-          for (let i = 0; i < armLen; i++) {
-            const jitterX = (rng.next() - 0.5) * 0.25;
-            const jitterZ = (rng.next() - 0.5) * 0.25;
-            this.addProp('cone', cx + i * 1.05 * dirX + jitterX, cz - 0.9 * dirZ + jitterZ, rng.range(0, 6.28), 0.34);
-            if (i < 3 && rng.next() < 0.75) {
-              this.addProp(
-                'cone',
-                cx - 0.9 * dirX + jitterX,
-                cz + (i + 1) * 1.05 * dirZ + jitterZ,
-                rng.range(0, 6.28),
-                0.34
-              );
-            }
-          }
-        }
-      }
+    // 2. Акуратні конуси біля в'їздів у містах та біля трамплінів (не захаращують стартовий S-вигин!)
+    for (let bi = 3; bi < layout.buildings.length; bi++) {
+      const b = layout.buildings[bi];
+      if (rng.next() > 0.55) continue;
+      const c = Math.cos(b.yaw);
+      const s = Math.sin(b.yaw);
+      const cornerLX = b.halfW + 1.4;
+      const cornerLZ = b.halfD + 1.4;
+      const baseX = b.cx + cornerLX * c + cornerLZ * s;
+      const baseZ = b.cz - cornerLX * s + cornerLZ * c;
 
-      // Невеликі групи конусів на самому асфальті вздовж бордюру
-      if (rng.next() < 0.65) {
-        const baseZ = (b.minZ + b.maxZ) * 0.5;
-        const roadEdgeX = b.sidewalkMaxX + 0.75;
-        for (let r = 0; r < 4; r++) {
-          for (let col = 0; col < 2; col++) {
-            this.addProp(
-              'cone',
-              roadEdgeX + col * 0.85 + (rng.next() - 0.5) * 0.18,
-              baseZ - 2.0 + r * 1.15 + (rng.next() - 0.5) * 0.18,
-              rng.range(0, 6.28),
-              0.34
-            );
-          }
-        }
-      }
-
-      if (rng.next() < 0.4) {
-        const zLine = b.sidewalkMinZ - 0.95;
-        for (let k = -1; k <= 1; k++) {
-          const px = (b.minX + b.maxX) * 0.5 + k * 2.0;
-          this.addProp('barrier', px, zLine, 0, 0.62);
-        }
+      for (let k = 0; k < 3; k++) {
+        this.addProp(
+          'cone',
+          baseX + (rng.next() - 0.5) * 1.6,
+          baseZ + (rng.next() - 0.5) * 1.6,
+          rng.range(0, 6.28),
+          0.34
+        );
       }
     }
+
+    // Конуси-орієнтири на підходах до трамплінів
+    for (const r of layout.ramps) {
+      const rSin = Math.sin(r.yaw);
+      const rCos = Math.cos(r.yaw);
+      const fwdX = -rSin;
+      const fwdZ = -rCos;
+      const rightX = rCos;
+      const rightZ = -rSin;
+      const entryX = r.x - fwdX * (r.length * 0.5 + 1.4);
+      const entryZ = r.z - fwdZ * (r.length * 0.5 + 1.4);
+
+      for (const side of [-1, 1]) {
+        this.addProp(
+          'cone',
+          entryX + rightX * side * (r.width * 0.5 + 0.55),
+          entryZ + rightZ * side * (r.width * 0.5 + 0.55),
+          r.yaw,
+          0.34
+        );
+      }
+    }
+
+    // Декілька пробивних бар'єрів біля міських зрізок
+    this.addProp('barrier', -77.5, -45.5, 0.78, 0.65);
+    this.addProp('barrier', -71.5, -39.5, 0.78, 0.65);
   }
 
   private addProp(kind: StreetPropKind, x: number, z: number, yaw: number, radius: number): void {
@@ -142,35 +141,37 @@ export class PropsPhysicsSystem {
   step(dt: number, car: VehiclePhysics): void {
     this.recentHits = 0;
     let anyMoved = false;
-    const carHitRadius = 1.48;
+    const carHitRadius = 1.46;
 
     for (let i = 0; i < this.props.length; i++) {
       const p = this.props[i];
 
-      if (p.y < 1.3) {
+      if (p.y < 1.4 && car.y < 1.35) {
         const dx = p.x - car.x;
         const dz = p.z - car.z;
         const minDist = carHitRadius + p.radius;
-        const dSq = dx * dx + dz * dz;
-        if (dSq < minDist * minDist) {
-          const d = Math.sqrt(dSq) || 0.01;
-          const nx = dx / d;
-          const nz = dz / d;
-          const launchSpeed = Math.max(6.5, car.speedMs * 1.18);
+        if (Math.abs(dx) <= minDist && Math.abs(dz) <= minDist) {
+          const dSq = dx * dx + dz * dz;
+          if (dSq < minDist * minDist) {
+            const d = Math.sqrt(dSq) || 0.01;
+            const nx = dx / d;
+            const nz = dz / d;
+            const launchSpeed = Math.max(7.2, car.speedMs * 1.24);
 
-          p.x = car.x + nx * (minDist + 0.08);
-          p.z = car.z + nz * (minDist + 0.08);
-          p.vx = car.vx * 0.72 + nx * launchSpeed * 0.62;
-          p.vz = car.vz * 0.72 + nz * launchSpeed * 0.62;
-          p.vy = Math.min(8.5, 2.4 + launchSpeed * 0.22);
-          p.rvx = nz * launchSpeed * 0.9;
-          p.rvy = (nx - nz) * 4.5;
-          p.rvz = -nx * launchSpeed * 0.9;
-          p.awake = true;
-          p.sleepTimer = 0;
+            p.x = car.x + nx * (minDist + 0.10);
+            p.z = car.z + nz * (minDist + 0.10);
+            p.vx = car.vx * 0.76 + nx * launchSpeed * 0.65;
+            p.vz = car.vz * 0.76 + nz * launchSpeed * 0.65;
+            p.vy = Math.min(9.5, 2.8 + launchSpeed * 0.25);
+            p.rvx = nz * launchSpeed * 0.95;
+            p.rvy = (nx - nz) * 5.2;
+            p.rvz = -nx * launchSpeed * 0.95;
+            p.awake = true;
+            p.sleepTimer = 0;
 
-          this.recentHits++;
-          car.currentCombo += p.kind === 'barrier' ? 35 : 15;
+            this.recentHits++;
+            car.currentCombo += p.kind === 'picket_fence' ? 25 : p.kind === 'barrier' ? 35 : 15;
+          }
         }
       }
 
@@ -188,11 +189,11 @@ export class PropsPhysicsSystem {
       if (p.y <= 0) {
         p.y = 0;
         if (Math.abs(p.vy) > 1.4) {
-          p.vy = -p.vy * 0.36;
-          p.vx *= 0.74;
-          p.vz *= 0.74;
-          p.rvx *= 0.65;
-          p.rvz *= 0.65;
+          p.vy = -p.vy * 0.34;
+          p.vx *= 0.72;
+          p.vz *= 0.72;
+          p.rvx *= 0.62;
+          p.rvz *= 0.62;
         } else {
           p.vy = 0;
           p.vx *= Math.max(0, 1 - dt * 5.2);
@@ -205,7 +206,7 @@ export class PropsPhysicsSystem {
 
       if (p.y === 0 && Math.hypot(p.vx, p.vz) < 0.25) {
         p.sleepTimer += dt;
-        if (p.sleepTimer > 16 && Math.hypot(p.x - car.x, p.z - car.z) > 36) {
+        if (p.sleepTimer > 20 && Math.hypot(p.x - car.x, p.z - car.z) > 48) {
           p.x = p.homeX;
           p.z = p.homeZ;
           p.rx = 0;

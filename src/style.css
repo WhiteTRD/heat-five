@@ -63,7 +63,7 @@ canvas {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background: radial-gradient(circle at 50% 50%, transparent 60%, rgba(6, 9, 18, 0.48) 100%);
+  background: radial-gradient(circle at 50% 50%, transparent 66%, rgba(20, 28, 46, 0.24) 100%);
   z-index: 2;
 }
 
@@ -1280,4 +1280,64 @@ kbd {
   .hf-cn-name {
     font-size: 9.5px;
   }
+}
+
+
+/* ================= МІНІ-КАРТА ВІДКРИТОГО РЕГІОНУ ================= */
+.hf-score-and-map-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.hf-minimap-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 8px;
+}
+
+#hf-minimap {
+  width: 112px;
+  height: 112px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  display: block;
+}
+
+.hf-minimap-legend {
+  font-family: 'Chakra Petch', sans-serif;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+
+.hf-car-nameplate {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.hf-car-nameplate:hover {
+  border-color: #fbbf24;
+  transform: translate(-50%, -2px);
+}
+
+@media (max-width: 959px), (max-height: 599px), (pointer: coarse) {
+  .hf-minimap-panel {
+    padding: 4px;
+  }
+  #hf-minimap {
+    width: 68px;
+    height: 68px;
+  }
+  .hf-minimap-legend {
+    display: none;
+  }
+}
+
+#app.is-mobile-landscape .hf-minimap-panel {
+  display: none;
 }

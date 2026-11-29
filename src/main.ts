@@ -9,7 +9,7 @@ import { ProceduralSoundEngine } from './audio/soundEngine';
 import { InputManager } from './core/input';
 import { PropsPhysicsSystem } from './physics/propsPhysics';
 import { VehiclePhysics } from './physics/vehiclePhysics';
-import { ART_STYLE_LIST, ART_STYLE_PRESETS, ArtStyleId } from './rendering/artStyles';
+import { ART_STYLE_PRESETS, ArtStyleId } from './rendering/artStyles';
 import { buildProceduralNightEnvMap } from './rendering/asphaltShader';
 import { TactileCameraRig } from './rendering/cameraRig';
 import { HeroCarRenderer } from './rendering/carMesh';
@@ -20,7 +20,7 @@ import { GameHud } from './ui/hud';
 import { ScreenRotationMode, TouchControlsOverlay } from './ui/touchControls';
 import { createDefaultTuning, NEON_PRESETS, TuningConfig } from './vehicles/carCatalog';
 import { VfxSystem } from './vfx/vfxSystem';
-import { createTestDistrictLayout } from './world/cityLayout';
+import { createTestDistrictLayout, SPAWN_POSE } from './world/cityLayout';
 import { TIRE_COMPOUNDS, WEATHER_PRESETS } from './world/weatherPresets';
 
 const appEl = document.querySelector<HTMLElement>('#app')!;
@@ -29,12 +29,10 @@ const isMobileGPU =
 
 let rotationMode: ScreenRotationMode = 'auto';
 let activeTuning: TuningConfig = createDefaultTuning(1);
-let activeArtStyle: ArtStyleId = 'gritty_35mm';
+let activeArtStyle: ArtStyleId = 'painterly_gouache';
 
-const urlStyle = new URLSearchParams(window.location.search).get('style') as ArtStyleId | null;
-if (urlStyle && ART_STYLE_LIST.includes(urlStyle)) {
-  activeArtStyle = urlStyle;
-}
+const urlParams = new URLSearchParams(window.location.search);
+const openLineupFromUrl = urlParams.get('lineup') === '1';
 
 function getEffectiveViewport(): { w: number; h: number } {
   const vv = window.visualViewport;
@@ -46,7 +44,7 @@ function getEffectiveViewport(): { w: number; h: number } {
   return { w: rawW, h: rawH };
 }
 
-// 1. Рендерер Three.js з апаратним згладжуванням та м'якими тінями PCFSoftShadowMap
+// 1. Рендерер Three.js із м'якими тінями PCFSoftShadowMap та 4x MSAA
 const targetDpr = isMobileGPU ? Math.min(window.devicePixelRatio, 1.5) : Math.min(window.devicePixelRatio, 2.0);
 const renderer = new THREE.WebGLRenderer({
   antialias: true,
@@ -57,13 +55,14 @@ renderer.setPixelRatio(targetDpr);
 const initVp = getEffectiveViewport();
 renderer.setSize(initVp.w, initVp.h);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.12;
+renderer.toneMappingExposure = ART_STYLE_PRESETS[activeArtStyle].exposure;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 appEl.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 scene.environment = buildProceduralNightEnvMap(renderer);
+scene.environmentIntensity = 0.42;
 
 let weatherIdx = 0;
 let tireIdx = 0;
@@ -89,17 +88,17 @@ const moonLight = new THREE.DirectionalLight(
   ART_STYLE_PRESETS[activeArtStyle].keyLightHex,
   ART_STYLE_PRESETS[activeArtStyle].keyLightIntensity
 );
-moonLight.position.set(-18, 32, 22);
+moonLight.position.set(-28, 42, 24);
 moonLight.castShadow = true;
 moonLight.shadow.mapSize.set(isMobileGPU ? 1024 : 2048, isMobileGPU ? 1024 : 2048);
 moonLight.shadow.bias = -0.0004;
 moonLight.shadow.normalBias = 0.025;
 moonLight.shadow.camera.near = 6;
-moonLight.shadow.camera.far = 140;
+moonLight.shadow.camera.far = 160;
 scene.add(moonLight);
 scene.add(moonLight.target);
 
-// 2. Світ заїзду + Сцена-Вітрина 4 Стилів із 5 машинами, магазинами та гольф-клубом!
+// 2. Живий багатобіомний світ у Стилі №1 + 5 авторських машин!
 const cityLayout = createTestDistrictLayout();
 const carPhysics = new VehiclePhysics(activeTuning);
 const propsPhysics = new PropsPhysicsSystem(cityLayout);
@@ -116,11 +115,9 @@ const styleLabStage = new StyleLabStage(activeArtStyle);
 scene.add(styleLabStage.group);
 
 const cameraRig = new TactileCameraRig(initVp.w / initVp.h);
-cameraRig.styleLabMode = true;
-
 const sound = new ProceduralSoundEngine();
 
-// 3. Пост-обробка високої чіткості (4x MSAA RenderTarget + RenderPass + Bloom + StyleGrade + ACES Output)
+// 3. Пост-обробка (4x MSAA + м'який делікатний Bloom + гуашевий Kuwahara шейдер!)
 const msaaTarget = new THREE.WebGLRenderTarget(
   Math.max(1, Math.floor(initVp.w * targetDpr)),
   Math.max(1, Math.floor(initVp.h * targetDpr)),
@@ -148,65 +145,49 @@ styleGrade.setResolution(initVp.w * targetDpr, initVp.h * targetDpr);
 composer.addPass(styleGrade.pass);
 composer.addPass(new OutputPass());
 
-// 4. Перемикання режимів (Вітрина 4 стилів <-> Заїзд / Гараж)
 const syncHudState = () => {
   hud.syncSettings(weatherIdx, currentWeather(), currentTires(), cameraRig.mode, sound.muted, rotationMode);
 };
 
 const applyLightingAndPostForState = () => {
   const preset = ART_STYLE_PRESETS[activeArtStyle];
+  const w = currentWeather();
   renderer.toneMappingExposure = preset.exposure;
   bloomPass.strength = preset.bloomStrength;
   bloomPass.radius = preset.bloomRadius;
   bloomPass.threshold = preset.bloomThreshold;
   styleGrade.setStyle(activeArtStyle);
 
+  scene.background = new THREE.Color(w.isIceMode ? 0x5c6e87 : preset.skyHex);
+  fog.color.setHex(w.isIceMode ? 0x677994 : preset.fogHex);
+  fog.density = preset.fogDensity;
+  hemiLight.color.setHex(preset.hemiSkyHex);
+  hemiLight.groundColor.setHex(preset.hemiGroundHex);
+  hemiLight.intensity = preset.hemiIntensity;
+  moonLight.color.setHex(preset.keyLightHex);
+  moonLight.intensity = preset.keyLightIntensity;
+
+  const sd = hud.isStyleLabOpen ? 26 : 48;
+  moonLight.shadow.camera.left = -sd;
+  moonLight.shadow.camera.right = sd;
+  moonLight.shadow.camera.top = sd;
+  moonLight.shadow.camera.bottom = -sd;
+  moonLight.shadow.camera.updateProjectionMatrix();
+
   if (hud.isStyleLabOpen) {
-    scene.background = new THREE.Color(preset.skyHex);
-    fog.color.setHex(preset.fogHex);
-    fog.density = preset.fogDensity;
-    hemiLight.color.setHex(preset.hemiSkyHex);
-    hemiLight.groundColor.setHex(preset.hemiGroundHex);
-    hemiLight.intensity = preset.hemiIntensity;
-    moonLight.color.setHex(preset.keyLightHex);
-    moonLight.intensity = preset.keyLightIntensity;
-    moonLight.position.set(preset.keyLightPos[0], preset.keyLightPos[1], preset.keyLightPos[2]);
-    moonLight.target.position.set(0, 0, -1.5);
+    moonLight.position.set(-24, 38, 24);
+    moonLight.target.position.set(0.6, 0, 1.0);
     moonLight.target.updateMatrixWorld();
-
-    // Вузький точний фрустум тіней для ідеальної деталізації всіх 5 авто, крамниць і сосен!
-    const sd = 15.5;
-    moonLight.shadow.camera.left = -sd;
-    moonLight.shadow.camera.right = sd;
-    moonLight.shadow.camera.top = sd;
-    moonLight.shadow.camera.bottom = -sd;
-    moonLight.shadow.camera.updateProjectionMatrix();
-  } else {
-    const w = currentWeather();
-    scene.background = new THREE.Color(preset.skyHex);
-    fog.color.setHex(preset.fogHex);
-    fog.density = Math.max(preset.fogDensity, w.fogDensity * 0.85);
-    hemiLight.color.setHex(preset.hemiSkyHex);
-    hemiLight.groundColor.setHex(preset.hemiGroundHex);
-    hemiLight.intensity = preset.hemiIntensity;
-    moonLight.color.setHex(preset.keyLightHex);
-    moonLight.intensity = preset.keyLightIntensity;
-
-    const sd = 52;
-    moonLight.shadow.camera.left = -sd;
-    moonLight.shadow.camera.right = sd;
-    moonLight.shadow.camera.top = sd;
-    moonLight.shadow.camera.bottom = -sd;
-    moonLight.shadow.camera.updateProjectionMatrix();
-    cityRenderer.applyWeather(w);
   }
+  cityRenderer.applyWeather(w);
 };
 
 const syncStageVisibility = () => {
   const lab = hud.isStyleLabOpen;
   appEl.classList.toggle('style-lab-active', lab);
+  // Живий світ залишається видимим завжди: Вітрина 5 авто стоїть просто на справжньому S-вигині!
+  cityRenderer.group.visible = true;
   styleLabStage.group.visible = lab;
-  cityRenderer.group.visible = !lab;
   carRenderer.root.visible = !lab;
   vfx.group.visible = !lab;
   cameraRig.styleLabMode = lab;
@@ -243,15 +224,7 @@ const syncViewportLayout = () => {
   syncHudState();
 };
 
-const selectWeatherOrStyleSlot = (idx: number) => {
-  if (hud.isStyleLabOpen) {
-    const sid = ART_STYLE_LIST[idx];
-    if (sid) {
-      hud.selectArtStyleExternal(sid);
-      selectArtStyle(sid);
-    }
-    return;
-  }
+const selectWeatherSlot = (idx: number) => {
   weatherIdx = ((idx % WEATHER_PRESETS.length) + WEATHER_PRESETS.length) % WEATHER_PRESETS.length;
   applyLightingAndPostForState();
   syncHudState();
@@ -273,7 +246,7 @@ const toggleMute = () => {
 };
 
 const resetCar = () => {
-  carPhysics.reset(0.6, -2.5, 0);
+  carPhysics.reset(SPAWN_POSE.x, SPAWN_POSE.z, SPAWN_POSE.yaw);
   propsPhysics.resetAll();
   cityRenderer.syncProps(propsPhysics);
   vfx.clearSkidOrigin();
@@ -319,8 +292,8 @@ const toggleFullscreen = async () => {
   hud.showIosFullscreenTip();
 };
 
-const hud = new GameHud(appEl, activeTuning, activeArtStyle, {
-  onSelectWeather: selectWeatherOrStyleSlot,
+const hud = new GameHud(appEl, activeTuning, activeArtStyle, cityLayout, {
+  onSelectWeather: selectWeatherSlot,
   onCycleTires: cycleTires,
   onToggleCamera: toggleCamera,
   onToggleMute: toggleMute,
@@ -357,7 +330,7 @@ const hud = new GameHud(appEl, activeTuning, activeArtStyle, {
 });
 
 const input = new InputManager({
-  onSelectWeather: selectWeatherOrStyleSlot,
+  onSelectWeather: selectWeatherSlot,
   onCycleTires: cycleTires,
   onToggleCamera: toggleCamera,
   onToggleGarage: () => hud.toggleGarage(),
@@ -370,7 +343,11 @@ const input = new InputManager({
 const touchOverlay = new TouchControlsOverlay(appEl, () => sound.ensureStarted());
 input.attachTouchOverlay(touchOverlay);
 
-// Плавне обертання та зум камери мишею / пальцем у режимі Вітрини Стилів!
+if (openLineupFromUrl) {
+  hud.toggleStyleLab(true);
+}
+
+// Обертання та зум мишею / пальцем у режимі Вітрини 5 Авто [V]
 let draggingLab = false;
 let lastPtrX = 0;
 renderer.domElement.addEventListener('pointerdown', (e) => {
@@ -410,7 +387,7 @@ window.addEventListener('resize', handleScreenChange);
 window.addEventListener('orientationchange', handleScreenChange);
 window.visualViewport?.addEventListener('resize', handleScreenChange);
 
-// 5. Fixed-Timestep цикл (120 Hz)
+// 4. Fixed-Timestep цикл (120 Hz)
 const FIXED_DT = 1 / 120;
 let accumulator = 0;
 let prevTime = performance.now();
@@ -461,6 +438,11 @@ function frame(now: number): void {
       propsPhysics.step(FIXED_DT, carPhysics);
       frameConeHits += propsPhysics.recentHits;
 
+      if (carPhysics.justLanded) {
+        cameraRig.addShake(0.28);
+        frameConeHits += 1;
+      }
+
       if (carPhysics.collisionEvents.length > 0) {
         vfx.emitCollisionSparks(carPhysics.collisionEvents);
         for (const ev of carPhysics.collisionEvents) {
@@ -484,7 +466,7 @@ function frame(now: number): void {
     accumulator = 0;
   }
 
-  moonLight.position.set(carPhysics.x - 18, 38, carPhysics.z + 24);
+  moonLight.position.set(carPhysics.x - 24, 40, carPhysics.z + 24);
   moonLight.target.position.set(carPhysics.x, 0, carPhysics.z);
   moonLight.target.updateMatrixWorld();
 

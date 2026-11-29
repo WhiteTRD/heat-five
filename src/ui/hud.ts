@@ -16,6 +16,7 @@ import {
   SuspensionPreset,
   TuningConfig,
 } from '../vehicles/carCatalog';
+import { CityDistrictLayout, sampleSplinePoints } from '../world/cityLayout';
 import { TIRE_COMPOUNDS, TireCompound, WEATHER_PRESETS, WeatherPreset } from '../world/weatherPresets';
 import { ScreenRotationMode } from './touchControls';
 
@@ -61,10 +62,15 @@ export class GameHud {
   private weatherBtns: HTMLButtonElement[] = [];
   private wheelDots: HTMLElement[] = [];
 
+  private minimapCanvas!: HTMLCanvasElement;
+  private minimapCtx!: CanvasRenderingContext2D;
+  private minimapStaticCanvas!: HTMLCanvasElement;
+  private regionHalfExtent = 250;
+
   private mobileDrawerOpen = false;
   public isGarageOpen = false;
-  public isStyleLabOpen = true;
-  private activeArtStyle: ArtStyleId = 'gritty_35mm';
+  public isStyleLabOpen = false;
+  private activeArtStyle: ArtStyleId = 'painterly_gouache';
   private activeLabView: StyleLabViewPreset = 'three_quarter';
   private styleTabBtns = new Map<ArtStyleId, HTMLButtonElement>();
   private lineupTagEls: HTMLElement[] = [];
@@ -77,10 +83,12 @@ export class GameHud {
     mount: HTMLElement,
     initialTuning: TuningConfig,
     initialStyle: ArtStyleId,
+    layout: CityDistrictLayout,
     cb: HudCallbacks
   ) {
     this.currentTuning = { ...initialTuning };
     this.activeArtStyle = initialStyle;
+    this.regionHalfExtent = layout.halfExtent;
     this.callbacks = cb;
 
     this.root = document.createElement('div');
@@ -90,7 +98,7 @@ export class GameHud {
         <div class="hf-panel hf-env-panel" id="hf-env-panel">
           <div class="hf-brand-row">
             <span class="hf-badge">HEAT FIVE</span>
-            <button class="hf-stylelab-trigger" id="hf-stylelab-btn" type="button">🎨 Стилі [V]</button>
+            <button class="hf-stylelab-trigger" id="hf-stylelab-btn" type="button">🚗 5 Авто [V]</button>
             <button class="hf-garage-trigger" id="hf-garage-btn" type="button">🔧 Тюнінг [G]</button>
             <button class="hf-fs-btn" id="hf-fs-btn" type="button" title="На весь екран">⛶</button>
             <button class="hf-rotate-btn" id="hf-rotate-btn" type="button" title="Повернути екран">↻</button>
@@ -112,21 +120,28 @@ export class GameHud {
         </div>
 
         <div class="hf-right-hud-stack">
-          <div class="hf-panel hf-score-panel">
-            <div class="hf-score-top-line">
-              <div class="hf-score-inline-wrap">
-                <span class="hf-score-label">ОЧКИ</span>
-                <span class="hf-score-value" id="hf-score-val">0</span>
-              </div>
-              <div class="hf-combo-box" id="hf-combo-box">
-                <span class="hf-combo-pts" id="hf-combo-val">+0</span>
-                <span class="hf-combo-mult" id="hf-combo-mult">×1.0</span>
-              </div>
+          <div class="hf-score-and-map-row">
+            <div class="hf-panel hf-minimap-panel" title="Карта регіону: Місто · Ліс Touge · Гольф-клуб · Болото · Трампліни">
+              <canvas id="hf-minimap" width="120" height="120"></canvas>
+              <div class="hf-minimap-legend">МІСТО · ЛІС · ГОЛЬФ · БОЛОТО</div>
             </div>
-            <div class="hf-action-row hf-desktop-actions">
-              <button class="hf-small-btn" id="hf-cam-btn" type="button">[C] Камера: Фікс</button>
-              <button class="hf-small-btn" id="hf-mute-btn" type="button">[M] Звук: Увімк</button>
-              <button class="hf-small-btn" id="hf-reset-btn" type="button">[R] Скидання</button>
+
+            <div class="hf-panel hf-score-panel">
+              <div class="hf-score-top-line">
+                <div class="hf-score-inline-wrap">
+                  <span class="hf-score-label">ОЧКИ</span>
+                  <span class="hf-score-value" id="hf-score-val">0</span>
+                </div>
+                <div class="hf-combo-box" id="hf-combo-box">
+                  <span class="hf-combo-pts" id="hf-combo-val">+0</span>
+                  <span class="hf-combo-mult" id="hf-combo-mult">×1.0</span>
+                </div>
+              </div>
+              <div class="hf-action-row hf-desktop-actions">
+                <button class="hf-small-btn" id="hf-cam-btn" type="button">[C] Камера: Фікс</button>
+                <button class="hf-small-btn" id="hf-mute-btn" type="button">[M] Звук: Увімк</button>
+                <button class="hf-small-btn" id="hf-reset-btn" type="button">[R] Скидання</button>
+              </div>
             </div>
           </div>
 
@@ -164,7 +179,7 @@ export class GameHud {
         </div>
       </div>
 
-      <!-- ІНТЕРАКТИВНИЙ ШОУРУМ ГАРАЖ / ТЮНІНГ (Tokyo Drift / Underground стиль) -->
+      <!-- ІНТЕРАКТИВНИЙ ШОУРУМ ГАРАЖ / ТЮНІНГ -->
       <div class="hf-garage-sheet" id="hf-garage-sheet">
         <div class="hf-garage-header">
           <div>
@@ -200,7 +215,7 @@ export class GameHud {
 
         <div class="hf-garage-section">
           <div class="hf-g-sec-head">
-            <span>ПІДВІСКА Й КЛІРЕНС</span>
+            <span>ПІДВІСКА Й ПРОХІДНІСТЬ (БОЛОТО / ГОЛЬФ)</span>
           </div>
           <div class="hf-g-pills" id="hf-g-susp"></div>
         </div>
@@ -229,8 +244,8 @@ export class GameHud {
 
       <div class="hf-surface-alert" id="hf-surface-alert"></div>
 
-      <!-- ІНТЕРАКТИВНА ВІТРИНА 4 ХУДОЖНІХ СТИЛІВ (5 авто + вулиця + гольф-клуб) -->
-      <div class="hf-stylelab-overlay open" id="hf-stylelab-overlay">
+      <!-- ВІТРИНА ВСІХ 5 АВТО ПРЯМО НА ЖИВОМУ S-ВИГИНІ -->
+      <div class="hf-stylelab-overlay" id="hf-stylelab-overlay">
         <div class="hf-stylelab-topbar">
           <div class="hf-stylelab-tabs" id="hf-stylelab-tabs"></div>
           <div class="hf-stylelab-actions">
@@ -254,8 +269,8 @@ export class GameHud {
 
       <div class="hf-bottom-bar hf-desktop-only">
         <div class="hf-panel hf-controls-hint">
-          <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> — Керування &nbsp;·&nbsp; <kbd>Пробіл</kbd> — Ручник &nbsp;·&nbsp; <kbd>Shift</kbd> — Нітро</div>
-          <div><kbd>V</kbd> — <b>Вітрина 4 стилів (5 авто)</b> &nbsp;·&nbsp; <kbd>G</kbd> — <b>Тюнінг</b> &nbsp;·&nbsp; <kbd>C</kbd> — Камера</div>
+          <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> — Керування &nbsp;·&nbsp; <kbd>Пробіл</kbd> — Ручник &nbsp;·&nbsp; <kbd>Shift</kbd> — Нітро &nbsp;·&nbsp; Збивай <b>білий штакетник</b> на Гольф-поле!</div>
+          <div><kbd>G</kbd> — <b>Тюнінг та авто</b> &nbsp;·&nbsp; <kbd>V</kbd> — <b>Лінійка 5 авто</b> &nbsp;·&nbsp; <kbd>C</kbd> — Камера &nbsp;·&nbsp; <kbd>R</kbd> — Старт</div>
         </div>
       </div>
     `;
@@ -269,6 +284,10 @@ export class GameHud {
     this.rotateBtnEl = this.root.querySelector('#hf-rotate-btn') as HTMLButtonElement;
     this.fsBtnEl = this.root.querySelector('#hf-fs-btn') as HTMLButtonElement;
     this.iosTipEl = this.root.querySelector('#hf-ios-tip')!;
+
+    this.minimapCanvas = this.root.querySelector('#hf-minimap') as HTMLCanvasElement;
+    this.minimapCtx = this.minimapCanvas.getContext('2d')!;
+    this.bakeStaticMinimap(layout);
 
     this.garageBtnEl.addEventListener('click', () => this.toggleGarage());
     this.root.querySelector('#hf-g-close')!.addEventListener('click', () => this.toggleGarage(false));
@@ -328,9 +347,132 @@ export class GameHud {
     this.renderStyleLabState();
   }
 
+  private bakeStaticMinimap(layout: CityDistrictLayout): void {
+    const S = 120;
+    const off = document.createElement('canvas');
+    off.width = S;
+    off.height = S;
+    const ctx = off.getContext('2d')!;
+    const span = layout.halfExtent * 2;
+    const toPx = (wx: number) => ((wx + layout.halfExtent) / span) * S;
+    const toPz = (wz: number) => ((wz + layout.halfExtent) / span) * S;
+
+    // 1. Лісовий фон регіону
+    ctx.fillStyle = '#3a4c36';
+    ctx.fillRect(0, 0, S, S);
+
+    // Міський район (Пн-Зх)
+    ctx.fillStyle = '#5c5852';
+    ctx.fillRect(toPx(-220), toPz(-170), (205 / span) * S, (235 / span) * S);
+
+    // Смарагдове поле Гольф-клубу (Схід)
+    ctx.fillStyle = '#5f7d41';
+    ctx.beginPath();
+    ctx.roundRect(toPx(6), toPz(-48), (170 / span) * S, (144 / span) * S, 8);
+    ctx.fill();
+
+    // Південна болотна низовина
+    ctx.fillStyle = '#34473d';
+    ctx.fillRect(0, toPz(74), S, S - toPz(74));
+
+    // Болотні грязьові заплави
+    ctx.fillStyle = '#52442e';
+    for (const sp of layout.swampPools) {
+      ctx.beginPath();
+      ctx.ellipse(toPx(sp.x), toPz(sp.z), (sp.rx / span) * S, (sp.rz / span) * S, sp.yaw, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Ставок гольф-клубу
+    ctx.fillStyle = '#2d587a';
+    for (const pd of layout.ponds) {
+      ctx.beginPath();
+      ctx.ellipse(toPx(pd.x), toPz(pd.z), (pd.rx / span) * S, (pd.rz / span) * S, pd.yaw, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Піщані бункери гольф-клубу
+    ctx.fillStyle = '#e3c39a';
+    for (const gb of layout.golfBunkers) {
+      ctx.beginPath();
+      ctx.ellipse(
+        toPx(gb.x),
+        toPz(gb.z),
+        Math.max(1.5, (gb.rx / span) * S),
+        Math.max(1.2, (gb.rz / span) * S),
+        gb.yaw,
+        0,
+        Math.PI * 2
+      );
+      ctx.fill();
+    }
+
+    // Дороги й зрізки
+    for (const r of layout.roads) {
+      const pts = sampleSplinePoints(r, 0.25);
+      ctx.beginPath();
+      pts.forEach((p, idx) => {
+        if (idx === 0) ctx.moveTo(toPx(p.x), toPz(p.z));
+        else ctx.lineTo(toPx(p.x), toPz(p.z));
+      });
+      if (r.closed) ctx.closePath();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = r.kind === 'asphalt' ? 3.4 : 2.1;
+      ctx.strokeStyle =
+        r.kind === 'asphalt' ? '#8fa1bf' : r.kind === 'stone_lane' ? '#cfc2ab' : '#a8845c';
+      ctx.stroke();
+    }
+
+    // Будівлі
+    ctx.fillStyle = '#dfd3c0';
+    for (const b of layout.buildings) {
+      ctx.fillRect(toPx(b.cx) - 1.5, toPz(b.cz) - 1.5, 3, 3);
+    }
+
+    // Позначки 6 трамплінів (яскраві бурштинові цятки!)
+    ctx.fillStyle = '#fbbf24';
+    for (const rm of layout.ramps) {
+      ctx.beginPath();
+      ctx.arc(toPx(rm.x), toPz(rm.z), 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    this.minimapStaticCanvas = off;
+  }
+
+  private drawMinimapLive(car: VehiclePhysics): void {
+    const S = 120;
+    const ctx = this.minimapCtx;
+    ctx.clearRect(0, 0, S, S);
+    ctx.drawImage(this.minimapStaticCanvas, 0, 0);
+
+    const span = this.regionHalfExtent * 2;
+    const px = Math.max(4, Math.min(S - 4, ((car.x + this.regionHalfExtent) / span) * S));
+    const pz = Math.max(4, Math.min(S - 4, ((car.z + this.regionHalfExtent) / span) * S));
+
+    ctx.save();
+    ctx.translate(px, pz);
+    ctx.rotate(-car.yaw);
+
+    // Стрілка гравця (fwd = (0, -1) на карті при yaw = 0)
+    ctx.fillStyle = '#fbbf24';
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(0, -5.5);
+    ctx.lineTo(4.2, 4.2);
+    ctx.lineTo(0, 2.2);
+    ctx.lineTo(-4.2, 4.2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
   private buildStyleLabControls(): void {
     const openBtn = this.root.querySelector('#hf-stylelab-btn') as HTMLButtonElement;
-    openBtn.addEventListener('click', () => this.toggleStyleLab(true));
+    openBtn.addEventListener('click', () => this.toggleStyleLab());
 
     const driveBtn = this.root.querySelector('#hf-sl-drive-btn') as HTMLButtonElement;
     driveBtn.addEventListener('click', () => this.toggleStyleLab(false));
@@ -374,10 +516,23 @@ export class GameHud {
     }
 
     const tagsWrap = this.root.querySelector('#hf-lineup-tags')!;
-    CAR_CATALOG.forEach((car) => {
-      const tag = document.createElement('div');
+    CAR_CATALOG.forEach((car, idx) => {
+      const tag = document.createElement('button');
+      tag.type = 'button';
       tag.className = 'hf-car-nameplate';
-      tag.innerHTML = `<span class="hf-cn-name">${car.name}</span><span class="hf-cn-vibe">${car.vibeTag}</span>`;
+      tag.innerHTML = `<span class="hf-cn-name">${car.name}</span><span class="hf-cn-vibe">${car.vibeTag} · ОБРАТИ ▶</span>`;
+      tag.addEventListener('click', () => {
+        this.currentTuning = {
+          ...this.currentTuning,
+          carIndex: idx,
+          paintIndex: car.defaultPaintIdx,
+          neonIndex: car.defaultNeonIdx,
+          suspension: car.id === 'raptor' ? 'rally' : 'street',
+          liveryIndex: car.id === 's15' ? 2 : car.id === 'ae86' ? 1 : car.id === 'charger' ? 3 : 0,
+        };
+        this.emitTuning();
+        this.toggleStyleLab(false);
+      });
       tagsWrap.appendChild(tag);
       this.lineupTagEls.push(tag);
     });
@@ -432,7 +587,7 @@ export class GameHud {
       } else {
         el.style.display = 'flex';
         el.style.left = `${Math.round(sx)}px`;
-        el.style.top = `${Math.round(sy + 10)}px`;
+        el.style.top = `${Math.round(sy - 18)}px`;
       }
     }
   }
@@ -455,7 +610,6 @@ export class GameHud {
   }
 
   private buildGarageControls(): void {
-    // 1. Картки 5 авто
     const carsRow = this.root.querySelector('#hf-g-cars')!;
     CAR_CATALOG.forEach((c, idx) => {
       const btn = document.createElement('button');
@@ -476,7 +630,6 @@ export class GameHud {
       carsRow.appendChild(btn);
     });
 
-    // 2. Рівні Двигуна 1..5
     const engRow = this.root.querySelector('#hf-g-engine')!;
     for (let lvl = 1; lvl <= 5; lvl++) {
       const btn = document.createElement('button');
@@ -490,7 +643,6 @@ export class GameHud {
       engRow.appendChild(btn);
     }
 
-    // 3. Обвіси 0..3
     const aeroRow = this.root.querySelector('#hf-g-aero')!;
     ([0, 1, 2, 3] as AeroStage[]).forEach((st) => {
       const btn = document.createElement('button');
@@ -504,7 +656,6 @@ export class GameHud {
       aeroRow.appendChild(btn);
     });
 
-    // 4. Підвіска
     const suspRow = this.root.querySelector('#hf-g-susp')!;
     (['stance', 'street', 'rally'] as SuspensionPreset[]).forEach((sp) => {
       const btn = document.createElement('button');
@@ -518,7 +669,6 @@ export class GameHud {
       suspRow.appendChild(btn);
     });
 
-    // 5. Кольори кузова
     const paintRow = this.root.querySelector('#hf-g-paints')!;
     PAINT_SWATCHES.forEach((sw, idx) => {
       const btn = document.createElement('button');
@@ -533,7 +683,6 @@ export class GameHud {
       paintRow.appendChild(btn);
     });
 
-    // 6. Неон днища
     const neonRow = this.root.querySelector('#hf-g-neons')!;
     NEON_PRESETS.forEach((np, idx) => {
       const btn = document.createElement('button');
@@ -549,7 +698,6 @@ export class GameHud {
       neonRow.appendChild(btn);
     });
 
-    // 7. Вініл та Диски
     const liveryBtn = this.root.querySelector('#hf-g-livery-btn') as HTMLButtonElement;
     liveryBtn.addEventListener('click', () => {
       this.currentTuning = {
@@ -599,7 +747,6 @@ export class GameHud {
     const livBtn = this.root.querySelector('#hf-g-livery-btn')!;
     livBtn.textContent = `Вініл: ${LIVERY_NAMES[livKey]}`;
 
-    // Ранг цінності збірки (як класи предметів у Dead Cells: C -> B -> A -> S★ ЛЕГЕНДА!)
     const buildPower = spec.uiStats.speed * 0.6 + t.engineLevel * 1.6 + t.aeroStage * 1.1;
     const tierEl = this.root.querySelector('#hf-g-tier') as HTMLElement;
     if (buildPower >= 14.5) {
@@ -616,12 +763,11 @@ export class GameHud {
       tierEl.className = 'hf-tier-badge tier-c';
     }
 
-    // Живі смужки характеристик з урахуванням апгрейдів!
     const spdStat = Math.min(10, spec.uiStats.speed + (t.engineLevel - 1) * 0.9);
     const drfStat = Math.min(10, spec.uiStats.drift + t.aeroStage * 0.35);
     const offStat = Math.min(
       10,
-      spec.uiStats.offroad + (t.suspension === 'rally' ? 2.2 : t.suspension === 'stance' ? -1.2 : 0)
+      spec.uiStats.offroad + (t.suspension === 'rally' ? 2.4 : t.suspension === 'stance' ? -1.2 : 0)
     );
     const armStat = spec.uiStats.armor;
 
@@ -635,10 +781,9 @@ export class GameHud {
     statsEl.innerHTML =
       barHtml('Швидкість', spdStat, '#38bdf8') +
       barHtml('Дрифт', drfStat, '#fbbf24') +
-      barHtml('Бездоріжжя', offStat, '#4ade80') +
+      barHtml('Бездоріжжя / Болото', offStat, '#4ade80') +
       barHtml('Маса / Таран', armStat, '#fb7185');
 
-    // Підсвічування активних пігулок
     this.root.querySelectorAll('#hf-g-cars .hf-car-pill').forEach((el, i) => el.classList.toggle('active', i === t.carIndex));
     this.root.querySelectorAll('#hf-g-engine .hf-opt-pill').forEach((el, i) => el.classList.toggle('active', i + 1 === t.engineLevel));
     this.root.querySelectorAll('#hf-g-aero .hf-opt-pill').forEach((el, i) => el.classList.toggle('active', i === t.aeroStage));
@@ -686,6 +831,8 @@ export class GameHud {
   }
 
   update(car: VehiclePhysics, weather: WeatherPreset): void {
+    this.drawMinimapLive(car);
+
     this.speedEl.textContent = String(Math.round(car.speedKmh));
     const isRev = car.vx * -Math.sin(car.yaw) + car.vz * -Math.cos(car.yaw) < -1.0;
     this.gearEl.textContent = isRev ? 'R' : String(car.gear);
@@ -711,6 +858,8 @@ export class GameHud {
         dot.classList.add('water');
       } else if (w.surface === 'black_ice') {
         dot.classList.add('ice');
+      } else if (w.surface === 'swamp_mud' || w.surface === 'sand_bunker') {
+        dot.classList.add('drift');
       } else if (w.slipRatio > 0.45) {
         dot.classList.add('drift');
       } else {
@@ -718,8 +867,23 @@ export class GameHud {
       }
     }
 
-    if (!weather.isIceMode && car.hydroplaneLevel > 0.34) {
-      this.surfaceBannerEl.textContent = 'АКВАПЛАНУВАННЯ · ШИНИ ПЛИВУТЬ!';
+    const isRallyReady = car.spec.id === 'raptor' || car.tuning.suspension === 'rally';
+
+    if (car.isAirborne && car.airTime > 0.12) {
+      this.surfaceBannerEl.textContent = 'ПОЛІТ З ТРАМПЛІНА · БОНУС ДО КОМБО!';
+      this.surfaceBannerEl.className = 'hf-surface-alert show hydro';
+    } else if (car.dominantBiome === 'swamp_mud' && car.speedKmh > 6) {
+      this.surfaceBannerEl.textContent = isRallyReady
+        ? 'БОЛОТНИЙ РЕЙД · ВИСОКИЙ КЛІРЕНС ТРИМАЄ ХІД!'
+        : 'ТРЯСОВИНА БОЛОТА · ПОСТАВ ПІДВІСКУ РАЛІ (+7 СМ) У [G]!';
+      this.surfaceBannerEl.className = isRallyReady
+        ? 'hf-surface-alert show hydro'
+        : 'hf-surface-alert show heat';
+    } else if (car.dominantBiome === 'sand_bunker' && car.speedKmh > 6) {
+      this.surfaceBannerEl.textContent = 'ПІЩАНИЙ БУНКЕР ГОЛЬФ-КЛУБУ';
+      this.surfaceBannerEl.className = 'hf-surface-alert show heat';
+    } else if (!weather.isIceMode && car.hydroplaneLevel > 0.36) {
+      this.surfaceBannerEl.textContent = 'АКВАПЛАНУВАННЯ НА КАЛЮЖІ!';
       this.surfaceBannerEl.className = 'hf-surface-alert show hydro';
     } else if (weather.isIceMode && car.hydroplaneLevel > 0.36) {
       this.surfaceBannerEl.textContent = 'ЧОРНИЙ ЛІД · ЗНОС ОСІ!';

@@ -11,7 +11,6 @@ import {
   TuningConfig,
 } from '../vehicles/carCatalog';
 import { ART_STYLE_PRESETS, ArtStyleId } from './artStyles';
-import { fbm2, heightFieldToNormalTexture } from './grimeMaterials';
 
 export interface BuiltStyledCar {
   bodyMeshes: THREE.Mesh[];
@@ -779,68 +778,60 @@ function buildCurvedLoftedCar(tuning: TuningConfig, styleId: ArtStyleId): BuiltS
     }
   }
 
-  // 8. МАТЕРІАЛИ КУЗОВА З РЕЛЬЄФНИМИ ПОТЕРТОСТЯМИ, НАГАРОМ ВИХЛОПУ, СЛІДАМИ ГУМИ Й ДУГОЮ ДВІРНИКІВ НА СКЛІ!
-  const carMaps = buildBattleScarredCarMaps(spec, bodyCol, accentCol, livery, tuning, styleId);
-  const wiperGlassTex = createWiperSweptGlassTexture();
-  disposables.push(carMaps.map, carMaps.roughnessMap, carMaps.normalMap, wiperGlassTex);
+  // 8. МАЛЬОВАНИЙ ГУАШЕВИЙ МАТЕРІАЛ КУЗОВА ТА СКЛА (Варіант 1 — чиста художня пластика без фото-шуму!)
+  const atlasTex = buildPainterlyCarAtlas(spec, bodyCol, accentCol, livery, tuning);
+  const glassTex = createPainterlyGlassTexture();
+  disposables.push(atlasTex, glassTex);
 
   const bodyMat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
-    map: carMaps.map,
-    roughnessMap: carMaps.roughnessMap,
-    normalMap: carMaps.normalMap,
-    normalScale: new THREE.Vector2(0.55, 0.55),
-    roughness: 0.88,
-    metalness: styleId === 'se7en_grunge' ? 0.34 : 0.44,
-    clearcoat: styleId === 'se7en_grunge' ? 0.58 : 0.82,
-    clearcoatRoughness: styleId === 'se7en_grunge' ? 0.28 : 0.16,
-    envMapIntensity: styleId === 'gritty_35mm' ? 1.45 : 1.15,
+    map: atlasTex,
+    roughness: 0.44,
+    metalness: 0.14,
+    clearcoat: 0.28,
+    clearcoatRoughness: 0.34,
+    envMapIntensity: 0.65,
   });
 
-  const glassMat = new THREE.MeshPhysicalMaterial({
+  const glassMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    map: wiperGlassTex,
-    roughness: 0.14,
-    metalness: 0.10,
+    map: glassTex,
+    roughness: 0.28,
+    metalness: 0.12,
     transparent: true,
-    opacity: 0.78,
-    clearcoat: 0.9,
-    clearcoatRoughness: 0.10,
-    envMapIntensity: 1.60,
+    opacity: 0.88,
   });
 
   const darkMat = new THREE.MeshStandardMaterial({
-    color: 0x13161d,
-    roughness: 0.78,
-    metalness: 0.22,
+    color: 0x1d2330,
+    roughness: 0.72,
+    metalness: 0.14,
   });
   const seatMat = new THREE.MeshStandardMaterial({
     color: seatColorHex,
-    roughness: 0.88,
+    roughness: 0.85,
   });
   const chromeMat = new THREE.MeshStandardMaterial({
-    color: 0xbec8d4,
-    roughness: 0.28,
-    metalness: 0.82,
-    envMapIntensity: 1.0,
+    color: 0xcbd5e1,
+    roughness: 0.36,
+    metalness: 0.58,
+    envMapIntensity: 0.75,
   });
   const titaniumMat = new THREE.MeshStandardMaterial({
-    color: 0x38bdf8,
-    roughness: 0.26,
-    metalness: 0.86,
+    color: 0x60a5fa,
+    roughness: 0.34,
+    metalness: 0.65,
   });
   const headMat = new THREE.MeshBasicMaterial({
-    color: styleId === 'se7en_grunge' || spec.id === 'charger' || spec.id === 'ae86' ? 0xffdc96 : 0xdcf0ff,
+    color: 0xffe49e,
   });
-  const amberMat = new THREE.MeshBasicMaterial({ color: 0xff8c1a });
-  const tailLightMat = new THREE.MeshBasicMaterial({ color: 0xeb2148 });
-  const clearLensMat = new THREE.MeshPhysicalMaterial({
-    color: 0xcbd5e1,
+  const amberMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+  const tailLightMat = new THREE.MeshBasicMaterial({ color: 0xe11d48 });
+  const clearLensMat = new THREE.MeshStandardMaterial({
+    color: 0xdbeafe,
     transparent: true,
-    opacity: 0.36,
-    roughness: 0.12,
-    clearcoat: 0.9,
-    envMapIntensity: 1.5,
+    opacity: 0.32,
+    roughness: 0.20,
   });
 
   disposables.push(
@@ -873,10 +864,10 @@ function buildCurvedLoftedCar(tuning: TuningConfig, styleId: ArtStyleId): BuiltS
   const glassMesh = new THREE.Mesh(glassLoftGeo, glassMat);
   bodyMeshes.push(glassMesh);
 
-  // Для стилю 'street_graphic' додаємо тонкий вугільно-тушевий контур стріт-арту!
-  if (styleId === 'street_graphic' && bodyMeshes[0]) {
+  // Тонкий ілюстративний сланцево-графітовий контур силуету авто (як у гуашевому концепті №1!)
+  if (bodyMeshes[0]) {
     const outlineMat = new THREE.MeshBasicMaterial({
-      color: 0x06070b,
+      color: 0x1b2232,
       side: THREE.BackSide,
     });
     const outlineGeo = bodyMeshes[0].geometry.clone();
@@ -885,14 +876,15 @@ function buildCurvedLoftedCar(tuning: TuningConfig, styleId: ArtStyleId): BuiltS
     for (let i = 0; i < pAttr.count; i++) {
       pAttr.setXYZ(
         i,
-        pAttr.getX(i) + nAttr.getX(i) * 0.015,
-        pAttr.getY(i) + nAttr.getY(i) * 0.015,
-        pAttr.getZ(i) + nAttr.getZ(i) * 0.015
+        pAttr.getX(i) + nAttr.getX(i) * 0.012,
+        pAttr.getY(i) + nAttr.getY(i) * 0.012,
+        pAttr.getZ(i) + nAttr.getZ(i) * 0.012
       );
     }
     bodyMeshes.push(new THREE.Mesh(outlineGeo, outlineMat));
     disposables.push(outlineGeo, outlineMat);
   }
+  void styleId;
 
   flushGroup(darkTrimGeos, darkMat);
   flushGroup(interiorSeatGeos, seatMat, false);
@@ -1075,39 +1067,26 @@ function buildCurvedLoftedCar(tuning: TuningConfig, styleId: ArtStyleId): BuiltS
 
 
 /* ============================================================================
- * БОЙОВИЙ АТЛАС КУЗОВА (СКОЛИ, СТЯЖКИ БАМПЕРА, НАГАР ВИХЛОПУ, СЛІДИ ГУМИ + NORMAL/ROUGHNESS)
+ * ГУАШЕВИЙ ІЛЮСТРАТИВНИЙ АТЛАС КУЗОВА ТА СКЛА (ВАРІАНТ 1 — М'ЯКИЙ МАЛЬОВАНИЙ СТИЛЬ)
  * ============================================================================ */
 
-function buildBattleScarredCarMaps(
+function buildPainterlyCarAtlas(
   spec: CarSpec,
   bodyCol: THREE.Color,
   accentCol: THREE.Color,
   livery: LiveryId,
-  tuning: TuningConfig,
-  styleId: ArtStyleId
-): {
-  map: THREE.CanvasTexture;
-  roughnessMap: THREE.CanvasTexture;
-  normalMap: THREE.DataTexture;
-} {
+  tuning: TuningConfig
+): THREE.CanvasTexture {
   const S = 512;
   const c = document.createElement('canvas');
   c.width = S;
   c.height = S;
   const ctx = c.getContext('2d')!;
 
-  const rC = document.createElement('canvas');
-  rC.width = S;
-  rC.height = S;
-  const rctx = rC.getContext('2d')!;
-
-  // Базова шорсткість лаку: у верхній зоні глянець (~48), у місцях бруду й нагару — матова (~235)!
-  rctx.fillStyle = styleId === 'se7en_grunge' ? '#585858' : '#323232';
-  rctx.fillRect(0, 0, S, S);
-
   const mainCss = `#${bodyCol.getHexString()}`;
-  const seamCss = `#${bodyCol.clone().multiplyScalar(0.28).getHexString()}`;
-  const specHighlightCss = `#${bodyCol.clone().multiplyScalar(1.20).getHexString()}`;
+  const seamCss = `#${bodyCol.clone().multiplyScalar(0.42).getHexString()}`;
+  const warmHighCss = `#${bodyCol.clone().multiplyScalar(1.16).getHexString()}`;
+  const coolShadeCss = `#${bodyCol.clone().multiplyScalar(0.76).getHexString()}`;
   const accCss = `#${accentCol.getHexString()}`;
 
   ctx.fillStyle = mainCss;
@@ -1115,274 +1094,127 @@ function buildBattleScarredCarMaps(
 
   // --- 1. ЛІВА ПОЛОВИНА (0..256): КАПОТ, ДАХ, БАГАЖНИК ---
   const topGrad = ctx.createLinearGradient(0, 0, 256, 0);
-  topGrad.addColorStop(0.0, `#${bodyCol.clone().multiplyScalar(0.84).getHexString()}`);
-  topGrad.addColorStop(0.20, specHighlightCss);
+  topGrad.addColorStop(0.0, coolShadeCss);
+  topGrad.addColorStop(0.22, warmHighCss);
   topGrad.addColorStop(0.50, mainCss);
-  topGrad.addColorStop(0.80, specHighlightCss);
-  topGrad.addColorStop(1.0, `#${bodyCol.clone().multiplyScalar(0.84).getHexString()}`);
+  topGrad.addColorStop(0.78, warmHighCss);
+  topGrad.addColorStop(1.0, coolShadeCss);
   ctx.fillStyle = topGrad;
   ctx.fillRect(0, 0, 256, S);
 
-  if (livery === 'carbon_hood' || spec.id === 'ae86') {
-    ctx.fillStyle = '#14171f';
-    ctx.fillRect(36, 12, 184, 152);
-    rctx.fillStyle = '#7a7a7a';
-    rctx.fillRect(36, 12, 184, 152);
-    ctx.strokeStyle = 'rgba(255,255,255,0.06)';
-    ctx.lineWidth = 2;
-    for (let d = -150; d < 220; d += 6) {
-      ctx.beginPath();
-      ctx.moveTo(36 + d, 12);
-      ctx.lineTo(36 + d + 110, 164);
-      ctx.stroke();
-    }
+  // Легкі поздовжні гуашеві мазки пензля (без різкого зерна!)
+  for (let b = 0; b < 24; b++) {
+    const bx = 10 + ((b * 29) % 236);
+    const by = (b * 41) % (S - 90);
+    ctx.fillStyle = b % 2 === 0 ? 'rgba(255,250,240,0.045)' : 'rgba(20,28,45,0.045)';
+    ctx.beginPath();
+    ctx.roundRect(bx, by, 14, 95, 7);
+    ctx.fill();
+  }
+
+  // Стильний графітово-сланцевий капот (як на S15 та AE86 у референс-кадрі №1!)
+  if (livery === 'carbon_hood' || livery === 'tokyo_tear' || spec.id === 'ae86') {
+    const hoodGrad = ctx.createLinearGradient(36, 12, 220, 164);
+    hoodGrad.addColorStop(0, '#272f40');
+    hoodGrad.addColorStop(0.5, '#333d52');
+    hoodGrad.addColorStop(1, '#222938');
+    ctx.fillStyle = hoodGrad;
+    ctx.beginPath();
+    ctx.roundRect(36, 12, 184, 152, 8);
+    ctx.fill();
   }
 
   if (livery === 'twin_stripes') {
     ctx.fillStyle = accCss;
-    ctx.fillRect(92, 6, 26, S - 12);
-    ctx.fillRect(138, 6, 26, S - 12);
-  } else if (livery === 'tokyo_tear') {
-    ctx.fillStyle = '#10131a';
-    ctx.beginPath();
-    ctx.moveTo(64, 8);
-    ctx.lineTo(192, 8);
-    ctx.lineTo(170, 168);
-    ctx.lineTo(86, 168);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.moveTo(12, 60);
-    ctx.lineTo(54, 150);
-    ctx.lineTo(42, 390);
-    ctx.lineTo(10, 320);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.moveTo(244, 60);
-    ctx.lineTo(202, 150);
-    ctx.lineTo(214, 390);
-    ctx.lineTo(246, 320);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.strokeStyle = '#cbd5e1';
-    ctx.lineWidth = 2.2;
-    ctx.stroke();
+    ctx.fillRect(94, 8, 24, S - 16);
+    ctx.fillRect(138, 8, 24, S - 16);
   }
 
-  // Тонкі шви кришки капота, вентиляційні зябра та замки капота
+  // Акуратні мальовані лінії зазорів капота та багажника
   ctx.strokeStyle = seamCss;
-  ctx.lineWidth = 2.5;
-  ctx.strokeRect(36, 14, 184, 148);
-  ctx.strokeRect(46, 404, 164, 86);
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.roundRect(36, 14, 184, 148, 8);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.roundRect(46, 404, 164, 86, 6);
+  ctx.stroke();
 
   if (tuning.engineLevel >= 2 && spec.id !== 'charger') {
-    ctx.fillStyle = '#0b0e14';
-    for (let r = 0; r < 4; r++) {
-      ctx.fillRect(58, 52 + r * 14, 42, 6);
-      ctx.fillRect(156, 52 + r * 14, 42, 6);
+    ctx.fillStyle = '#1b2230';
+    for (let r = 0; r < 3; r++) {
+      ctx.beginPath();
+      ctx.roundRect(62, 58 + r * 16, 38, 6, 3);
+      ctx.roundRect(156, 58 + r * 16, 38, 6, 3);
+      ctx.fill();
     }
   }
-  ctx.fillStyle = '#94a3b8';
-  ctx.fillRect(50, 22, 8, 8);
-  ctx.fillRect(198, 22, 8, 8);
 
-  // БОЙОВІ ДЕТАЛІ СПЕРЕДУ І ЗЗАДУ:
-  // а) Сколи фарби від гравію на передній кромці капота й бампера (y = 2..26)
-  for (let sc = 0; sc < 48; sc++) {
-    const sx = 24 + ((sc * 37) % 208);
-    const sy = 3 + ((sc * 19) % 22);
-    ctx.fillStyle = sc % 3 === 0 ? '#94a3b8' : '#262b36';
-    ctx.fillRect(sx, sy, 2 + (sc % 2), 2);
-  }
-  // б) Бойовий шов зі стяжок (Drift Stitches / zip-ties!) на правому куті бампера!
-  ctx.strokeStyle = '#090b10';
-  ctx.lineWidth = 2.5;
-  ctx.beginPath();
-  ctx.moveTo(192, 6);
-  ctx.lineTo(228, 30);
-  ctx.stroke();
-  ctx.strokeStyle = '#e2e8f0';
-  ctx.lineWidth = 2.0;
-  for (let zt = 0; zt < 4; zt++) {
-    const zx = 197 + zt * 8;
-    const zy = 9 + zt * 5.5;
-    ctx.beginPath();
-    ctx.moveTo(zx - 3, zy + 4);
-    ctx.lineTo(zx + 4, zy - 3);
-    ctx.moveTo(zx - 2, zy - 3);
-    ctx.lineTo(zx + 3, zy + 4);
-    ctx.stroke();
-  }
-
-  // в) Густий чорно-бурий конус нагару і кіптяви на задньому бампері над вихлопною трубою!
-  const sootX = spec.id === 'charger' ? 76 : 186;
-  for (const sx of spec.id === 'charger' ? [76, 180] : [sootX]) {
-    const sootGrad = ctx.createRadialGradient(sx, 504, 4, sx, 492, 38);
-    sootGrad.addColorStop(0, 'rgba(8, 7, 7, 0.92)');
-    sootGrad.addColorStop(0.55, 'rgba(28, 20, 16, 0.58)');
-    sootGrad.addColorStop(1, 'rgba(28, 20, 16, 0)');
-    ctx.fillStyle = sootGrad;
-    ctx.fillRect(sx - 42, 452, 84, 60);
-
-    rctx.fillStyle = '#f2f2f2';
-    rctx.beginPath();
-    rctx.arc(sx, 496, 30, 0, Math.PI * 2);
-    rctx.fill();
-  }
-
-  // --- 2. ПРАВА ПОЛОВИНА (256..512): БІЧНІ ДВЕРІ, БРИЗКИ БОЛОТА З-ПІД КОЛІС, СЛІДИ ГУМИ ТА ПОДРЯПИНИ ---
+  // --- 2. ПРАВА ПОЛОВИНА (256..512): БІЧНИЙ ПРОФІЛЬ ДВЕРЕЙ І КРИЛ ---
   const sideGrad = ctx.createLinearGradient(0, S, 0, 0);
-  sideGrad.addColorStop(0.0, `#${bodyCol.clone().multiplyScalar(0.62).getHexString()}`);
-  sideGrad.addColorStop(0.48, mainCss);
-  sideGrad.addColorStop(0.76, specHighlightCss);
+  sideGrad.addColorStop(0.0, coolShadeCss);
+  sideGrad.addColorStop(0.50, mainCss);
+  sideGrad.addColorStop(0.78, warmHighCss);
   sideGrad.addColorStop(1.0, mainCss);
   ctx.fillStyle = sideGrad;
   ctx.fillRect(256, 0, 256, S);
 
   if (spec.id === 'ae86') {
-    ctx.fillStyle = '#12151c';
-    ctx.fillRect(256, 315, 256, 197);
+    // Фірмова охайна двоколірна чорно-біла розмальовка Panda Trueno (точно як у кадрі №1!)
+    ctx.fillStyle = '#1f2636';
+    ctx.fillRect(256, 318, 256, 194);
     ctx.fillStyle = mainCss;
-    ctx.fillRect(256, 330, 256, 11);
-    ctx.fillStyle = '#12151c';
-    ctx.font = 'bold 20px sans-serif';
-    ctx.fillText('藤原とうふ店', 325, 286);
+    ctx.fillRect(256, 334, 256, 12);
   } else if (livery === 'tokyo_tear') {
-    ctx.fillStyle = '#10131a';
+    ctx.fillStyle = '#232b3b';
     ctx.beginPath();
-    ctx.moveTo(270, 440);
-    ctx.quadraticCurveTo(360, 210, 504, 245);
-    ctx.lineTo(504, 470);
+    ctx.moveTo(276, 456);
+    ctx.quadraticCurveTo(368, 248, 504, 272);
+    ctx.lineTo(504, 480);
     ctx.closePath();
     ctx.fill();
-    ctx.strokeStyle = '#cbd5e1';
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.moveTo(270, 440);
-    ctx.quadraticCurveTo(360, 210, 504, 245);
-    ctx.stroke();
   }
 
-  // Шлейф засохлого дорожнього пилу й болота вздовж порогів позаду колісних арок!
-  const mudGrad = ctx.createLinearGradient(0, S, 0, 320);
-  mudGrad.addColorStop(0, 'rgba(42, 35, 28, 0.78)');
-  mudGrad.addColorStop(0.55, 'rgba(38, 33, 28, 0.35)');
-  mudGrad.addColorStop(1, 'rgba(38, 33, 28, 0)');
-  ctx.fillStyle = mudGrad;
-  ctx.fillRect(256, 320, 256, 192);
-
-  const roughMudGrad = rctx.createLinearGradient(0, S, 0, 310);
-  roughMudGrad.addColorStop(0, '#ededed');
-  roughMudGrad.addColorStop(0.6, '#9e9e9e');
-  roughMudGrad.addColorStop(1, 'rgba(80,80,80,0)');
-  rctx.fillStyle = roughMudGrad;
-  rctx.fillRect(256, 310, 256, 202);
-
-  // Окремі краплі засохлого бруду з-під передньої арки по діагоналі назад!
-  for (let sp = 0; sp < 65; sp++) {
-    const mx = 305 + ((sp * 29) % 195);
-    const my = 340 + ((sp * 43) % 165);
-    ctx.fillStyle = sp % 2 === 0 ? 'rgba(54, 44, 34, 0.65)' : 'rgba(22, 20, 18, 0.62)';
-    ctx.fillRect(mx, my, 4 + (sp % 5), 2 + (sp % 3));
-  }
-
-  // Чорні притерті мазки чужої гуми (Tire Rub Marks) + поздовжні подряпини до голого металу об відбійник!
-  ctx.strokeStyle = 'rgba(10, 11, 14, 0.76)';
-  ctx.lineWidth = 4.5;
-  ctx.beginPath();
-  ctx.moveTo(318, 368);
-  ctx.lineTo(448, 356);
-  ctx.stroke();
-
-  ctx.strokeStyle = 'rgba(186, 198, 212, 0.70)';
-  ctx.lineWidth = 1.6;
-  ctx.beginPath();
-  ctx.moveTo(330, 363);
-  ctx.lineTo(456, 352);
-  ctx.moveTo(352, 372);
-  ctx.lineTo(432, 366);
-  ctx.stroke();
-
-  // Розшивка дверей і втоплена ручка
   ctx.strokeStyle = seamCss;
-  ctx.lineWidth = 2.8;
-  ctx.strokeRect(334, 96, 98, 360);
-  ctx.fillStyle = '#0c0f16';
-  ctx.fillRect(408, 204, 18, 8);
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.roundRect(334, 96, 98, 360, 6);
+  ctx.stroke();
+  ctx.fillStyle = '#1d2433';
+  ctx.beginPath();
+  ctx.roundRect(408, 204, 18, 7, 3);
+  ctx.fill();
 
-  // Будуємо 256x256 карту мікрорельєфу (NormalMap) для швів капота, дверей, зябер та подряпин!
-  const nS = 256;
-  const heights = new Float32Array(nS * nS);
-  const sampleImg = ctx.getImageData(0, 0, S, S);
-  for (let y = 0; y < nS; y++) {
-    for (let x = 0; x < nS; x++) {
-      const si = (y * 2 * S + x * 2) * 4;
-      const lum = (sampleImg.data[si] + sampleImg.data[si + 1] + sampleImg.data[si + 2]) / (3 * 255);
-      const orangePeel = fbm2((x / nS) * 36, (y / nS) * 36, 2) * 0.08;
-      heights[y * nS + x] = lum * 0.45 + orangePeel;
-    }
-  }
-
-  const map = new THREE.CanvasTexture(c);
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.anisotropy = 8;
-  map.needsUpdate = true;
-
-  const roughnessMap = new THREE.CanvasTexture(rC);
-  roughnessMap.needsUpdate = true;
-
-  const normalMap = heightFieldToNormalTexture(heights, nS, nS, 1.8, 1, 1);
-
-  return { map, roughnessMap, normalMap };
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
 }
 
-/**
- * Текстура лобового скла зі слідами роботи двірників:
- * по верхніх кутах скла залишається легкий сіруватий наліт міського пилу й крапель,
- * а дві півкруглі зони ходу щіток протерті до темного прозорого блиску!
- */
-function createWiperSweptGlassTexture(): THREE.CanvasTexture {
+function createPainterlyGlassTexture(): THREE.CanvasTexture {
   const S = 256;
   const c = document.createElement('canvas');
   c.width = S;
   c.height = S;
   const ctx = c.getContext('2d')!;
 
-  // Запилений зовнішній шар скла по кутах
-  ctx.fillStyle = '#242c38';
+  const g = ctx.createLinearGradient(0, 0, S, S);
+  g.addColorStop(0.0, '#364663');
+  g.addColorStop(0.45, '#222d42');
+  g.addColorStop(1.0, '#182030');
+  ctx.fillStyle = g;
   ctx.fillRect(0, 0, S, S);
 
-  for (let i = 0; i < 1800; i++) {
-    const px = (i * 73) % S;
-    const py = (i * 137) % S;
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.14)';
-    ctx.fillRect(px, py, 2, 2);
-  }
-
-  // Дві протерті щітками дуги двірників!
-  ctx.fillStyle = '#090e17';
+  // М'який діагональний гуашевий блік неба по склу
+  ctx.fillStyle = 'rgba(186, 208, 238, 0.20)';
   ctx.beginPath();
-  ctx.arc(S * 0.36, S * 0.94, S * 0.56, Math.PI * 1.05, Math.PI * 1.88);
-  ctx.lineTo(S * 0.36, S * 0.94);
+  ctx.moveTo(S * 0.14, S * 0.88);
+  ctx.lineTo(S * 0.56, S * 0.12);
+  ctx.lineTo(S * 0.72, S * 0.12);
+  ctx.lineTo(S * 0.30, S * 0.88);
   ctx.closePath();
   ctx.fill();
-
-  ctx.beginPath();
-  ctx.arc(S * 0.72, S * 0.94, S * 0.52, Math.PI * 1.08, Math.PI * 1.92);
-  ctx.lineTo(S * 0.72, S * 0.94);
-  ctx.closePath();
-  ctx.fill();
-
-  // Тонка світла дуга на межі ходу щітки двірника!
-  ctx.strokeStyle = 'rgba(203, 213, 225, 0.25)';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(S * 0.36, S * 0.94, S * 0.56, Math.PI * 1.08, Math.PI * 1.86);
-  ctx.stroke();
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -1391,27 +1223,13 @@ function createWiperSweptGlassTexture(): THREE.CanvasTexture {
 }
 
 function createTireSidewallTexture(): THREE.CanvasTexture {
-  const S = 256;
+  const S = 128;
   const c = document.createElement('canvas');
   c.width = S;
   c.height = S;
   const ctx = c.getContext('2d')!;
-
   ctx.clearRect(0, 0, S, S);
-  ctx.save();
-  ctx.translate(S * 0.5, S * 0.5);
-
-  // Потерті білі трафаретні написи гоночної гуми по колу!
-  ctx.fillStyle = 'rgba(226, 232, 240, 0.62)';
-  ctx.font = 'bold 17px sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('TOYO TIRES', 0, -S * 0.36);
-  ctx.rotate(Math.PI);
-  ctx.fillText('PROXES R1R', 0, -S * 0.36);
-  ctx.restore();
-
   const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
 }
@@ -1421,25 +1239,16 @@ function createJdmLicensePlateTexture(numText: string): THREE.CanvasTexture {
   c.width = 128;
   c.height = 64;
   const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#d4e2d8';
+  ctx.fillStyle = '#e8eef5';
   ctx.fillRect(0, 0, 128, 64);
-  // Легке потемніння дорожнього бруду по нижньому краю номера
-  const dirt = ctx.createLinearGradient(0, 32, 0, 64);
-  dirt.addColorStop(0, 'rgba(0,0,0,0)');
-  dirt.addColorStop(1, 'rgba(30,25,20,0.38)');
-  ctx.fillStyle = dirt;
-  ctx.fillRect(0, 32, 128, 32);
-
-  ctx.strokeStyle = '#14532d';
+  ctx.strokeStyle = '#334155';
   ctx.lineWidth = 4;
   ctx.strokeRect(2, 2, 124, 60);
 
-  ctx.fillStyle = '#14532d';
-  ctx.font = 'bold 13px sans-serif';
+  ctx.fillStyle = '#1e293b';
+  ctx.font = 'bold 24px sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('品川 330', 64, 19);
-  ctx.font = 'bold 25px sans-serif';
-  ctx.fillText(numText, 64, 48);
+  ctx.fillText(numText, 64, 43);
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
