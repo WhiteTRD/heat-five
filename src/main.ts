@@ -14,18 +14,30 @@ import { HeroCarRenderer } from './rendering/carMesh';
 import { CityDistrictRenderer } from './rendering/cityRenderer';
 import { VoxelPixelPass } from './rendering/pixelPostProcess';
 import { GameHud } from './ui/hud';
-import { TouchControlsOverlay } from './ui/touchControls';
+import { ScreenRotationMode, TouchControlsOverlay } from './ui/touchControls';
 import { VfxSystem } from './vfx/vfxSystem';
 import { createTestDistrictLayout } from './world/cityLayout';
 import { TIRE_COMPOUNDS, WEATHER_PRESETS } from './world/weatherPresets';
 
 const appEl = document.querySelector<HTMLElement>('#app')!;
-const isMobileGPU = window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 860;
+const isMobileGPU = window.matchMedia('(pointer: coarse)').matches || Math.min(window.innerWidth, window.innerHeight) < 600;
 
-// 1. Рендерер Three.js (оптимізований і для десктопу, і для смартфонів на 60 FPS)
+let rotationMode: ScreenRotationMode = 'auto';
+
+function getEffectiveViewport(): { w: number; h: number } {
+  const rawW = window.innerWidth;
+  const rawH = window.innerHeight;
+  if (rotationMode === 'cw' || rotationMode === 'ccw') {
+    return { w: rawH, h: rawW };
+  }
+  return { w: rawW, h: rawH };
+}
+
+// 1. Рендерер Three.js
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, isMobileGPU ? 1.75 : 2));
-renderer.setSize(window.innerWidth, window.innerHeight);
+const initVp = getEffectiveViewport();
+renderer.setSize(initVp.w, initVp.h);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.12;
 renderer.shadowMap.enabled = true;
@@ -62,7 +74,7 @@ moonLight.shadow.camera.top = d;
 moonLight.shadow.camera.bottom = -d;
 scene.add(moonLight);
 
-// 2. Побудова воксельного району, фізики авто, пропсів та частинок
+// 2. Світ, фізика та ефекти
 const cityLayout = createTestDistrictLayout();
 const carPhysics = new VehiclePhysics();
 const propsPhysics = new PropsPhysicsSystem(cityLayout);
@@ -75,19 +87,19 @@ scene.add(carRenderer.root);
 const vfx = new VfxSystem();
 scene.add(vfx.group);
 
-const cameraRig = new TactileCameraRig(window.innerWidth / window.innerHeight);
+const cameraRig = new TactileCameraRig(initVp.w / initVp.h);
 const sound = new ProceduralSoundEngine();
 
-// 3. Піксельно-воксельний пайплайн (@fuzzwaa style)
+// 3. Пост-процесинг
 const composer = new EffectComposer(renderer);
 const pixelPass = new VoxelPixelPass(2.5, scene, cameraRig.camera);
-pixelPass.setSize(window.innerWidth * renderer.getPixelRatio(), window.innerHeight * renderer.getPixelRatio());
+pixelPass.setSize(initVp.w * renderer.getPixelRatio(), initVp.h * renderer.getPixelRatio());
 composer.addPass(pixelPass);
 
 const bloomPass = new UnrealBloomPass(
   new THREE.Vector2(
-    Math.floor(window.innerWidth * (isMobileGPU ? 0.5 : 1)),
-    Math.floor(window.innerHeight * (isMobileGPU ? 0.5 : 1))
+    Math.floor(initVp.w * (isMobileGPU ? 0.5 : 1)),
+    Math.floor(initVp.h * (isMobileGPU ? 0.5 : 1))
   ),
   0.42,
   0.44,
@@ -96,7 +108,32 @@ const bloomPass = new UnrealBloomPass(
 composer.addPass(bloomPass);
 composer.addPass(new OutputPass());
 
-// 4. Керування (Клавіатура + Геймпад + Мобільний Мультитач) та HUD
+// 4. Керування, обертання екрана (нативне + примусове ↻ для iOS Portrait Lock / Telegram!) та HUD
+const syncHudState = () => {
+  hud.syncSettings(weatherIdx, currentWeather(), currentTires(), cameraRig.mode, sound.muted, rotationMode);
+};
+
+const syncViewportLayout = () => {
+  // Якщо телефон фізично повернувся у нативний ландшафт при ввімкненому примусовому режимі — плавно переходимо на нативний!
+  if (rotationMode !== 'auto' && window.innerWidth > window.innerHeight * 1.15) {
+    rotationMode = 'auto';
+  }
+
+  appEl.classList.toggle('force-landscape-cw', rotationMode === 'cw');
+  appEl.classList.toggle('force-landscape-ccw', rotationMode === 'ccw');
+  touchOverlay.rotationMode = rotationMode;
+
+  const { w, h } = getEffectiveViewport();
+  const isMobileLandscape = w > h && h < 580;
+  appEl.classList.toggle('is-mobile-landscape', isMobileLandscape);
+
+  cameraRig.resize(w / h);
+  renderer.setSize(w, h);
+  composer.setSize(w, h);
+  pixelPass.setSize(w * renderer.getPixelRatio(), h * renderer.getPixelRatio());
+  syncHudState();
+};
+
 const applyEnvironmentSettings = () => {
   const w = currentWeather();
   scene.background = new THREE.Color(w.skyColor);
@@ -107,7 +144,7 @@ const applyEnvironmentSettings = () => {
   moonLight.color.setHex(w.moonColor);
   moonLight.intensity = w.moonIntensity;
   cityRenderer.applyWeather(w);
-  hud.syncSettings(weatherIdx, w, currentTires(), cameraRig.mode, sound.muted);
+  syncHudState();
 };
 
 const selectWeather = (idx: number) => {
@@ -117,17 +154,17 @@ const selectWeather = (idx: number) => {
 
 const cycleTires = () => {
   tireIdx = (tireIdx + 1) % TIRE_COMPOUNDS.length;
-  hud.syncSettings(weatherIdx, currentWeather(), currentTires(), cameraRig.mode, sound.muted);
+  syncHudState();
 };
 
 const toggleCamera = () => {
   cameraRig.toggleMode();
-  hud.syncSettings(weatherIdx, currentWeather(), currentTires(), cameraRig.mode, sound.muted);
+  syncHudState();
 };
 
 const toggleMute = () => {
   sound.toggleMute();
-  hud.syncSettings(weatherIdx, currentWeather(), currentTires(), cameraRig.mode, sound.muted);
+  syncHudState();
 };
 
 const resetCar = () => {
@@ -137,12 +174,31 @@ const resetCar = () => {
   vfx.clearSkidOrigin();
 };
 
+const cycleScreenRotation = () => {
+  // Якщо ми вже в нативному горизонтальному режимі ОС — не крутимо вдруге, а пробуємо системний Orientation API
+  if (window.innerWidth > window.innerHeight && rotationMode === 'auto') {
+    const scrOrient = screen.orientation as ScreenOrientation & { unlock?: () => void };
+    scrOrient?.unlock?.();
+    return;
+  }
+
+  if (rotationMode === 'auto') {
+    rotationMode = 'cw';
+  } else if (rotationMode === 'cw') {
+    rotationMode = 'ccw';
+  } else {
+    rotationMode = 'auto';
+  }
+  syncViewportLayout();
+};
+
 const hud = new GameHud(appEl, {
   onSelectWeather: selectWeather,
   onCycleTires: cycleTires,
   onToggleCamera: toggleCamera,
   onToggleMute: toggleMute,
   onResetCar: resetCar,
+  onCycleRotation: cycleScreenRotation,
 });
 
 const input = new InputManager({
@@ -158,17 +214,21 @@ const touchOverlay = new TouchControlsOverlay(appEl, () => sound.ensureStarted()
 input.attachTouchOverlay(touchOverlay);
 
 applyEnvironmentSettings();
+syncViewportLayout();
 
-window.addEventListener('resize', () => {
-  const w = window.innerWidth;
-  const h = window.innerHeight;
-  cameraRig.resize(w / h);
-  renderer.setSize(w, h);
-  composer.setSize(w, h);
-  pixelPass.setSize(w * renderer.getPixelRatio(), h * renderer.getPixelRatio());
-});
+// Надійна обробка нативного повороту екрана на iOS Safari та Android Chrome (включно з після-анімаційним оновленням!)
+const handleScreenChange = () => {
+  syncViewportLayout();
+  setTimeout(syncViewportLayout, 90);
+  setTimeout(syncViewportLayout, 280);
+  setTimeout(syncViewportLayout, 520);
+};
 
-// 5. Детермінований Fixed-Timestep цикл (120 Hz) + Hit-Stop + вібровідгук на телефонах
+window.addEventListener('resize', handleScreenChange);
+window.addEventListener('orientationchange', handleScreenChange);
+window.visualViewport?.addEventListener('resize', handleScreenChange);
+
+// 5. Fixed-Timestep цикл (120 Hz)
 const FIXED_DT = 1 / 120;
 let accumulator = 0;
 let prevTime = performance.now();

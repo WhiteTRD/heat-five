@@ -1,13 +1,11 @@
 import { ControlState } from '../core/input';
 
-/**
- * Мобільне мультитач-керування:
- * - Ліва половина екрана: плаваючий віртуальний джойстик (база стає прямо під великий палець у точці дотику!)
- * - Права частина знизу: ергономічні педалі ГАЗ, ГАЛЬМО/R, ДРИФТ (Ручник) та НІТРО (Авто-газ + Буст)
- * Підтримує незалежні PointerID, щоб лівий і правий великі пальці працювали одночасно без збоїв.
- */
+export type ScreenRotationMode = 'auto' | 'cw' | 'ccw';
+
 export class TouchControlsOverlay {
   public readonly isTouchDevice: boolean;
+  public rotationMode: ScreenRotationMode = 'auto';
+
   private container: HTMLElement;
   private stickZone: HTMLElement;
   private stickBase: HTMLElement;
@@ -15,10 +13,10 @@ export class TouchControlsOverlay {
   private stickHint: HTMLElement;
 
   private steerPointerId: number | null = null;
-  private originX = 0;
-  private originY = 0;
+  private startClientX = 0;
+  private startClientY = 0;
   private steerValue = 0;
-  private readonly maxRadius = 48;
+  private readonly maxRadius = 46;
 
   private activeButtons = {
     gas: new Set<number>(),
@@ -75,6 +73,48 @@ export class TouchControlsOverlay {
     this.bindPedalButton('#hf-btn-nitro', 'nitro');
   }
 
+  /**
+   * Переводить екранні координати пальця (clientX, clientY) у локальні координати stickZone,
+   * враховуючи як нативний поворот телефона, так і примусовий поворот контейнера на ±90°!
+   */
+  private clientToZoneLocal(clientX: number, clientY: number): { x: number; y: number } {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const zoneH = this.stickZone.offsetHeight || (this.rotationMode === 'auto' ? h * 0.68 : w * 0.68);
+    const appH = this.rotationMode === 'auto' ? h : w;
+    const zoneTop = appH - zoneH;
+
+    if (this.rotationMode === 'cw') {
+      // #app повернутий на +90deg (верх гри праворуч, лівий край угорі)
+      return {
+        x: clientY,
+        y: w - clientX - zoneTop,
+      };
+    }
+    if (this.rotationMode === 'ccw') {
+      // #app повернутий на -90deg
+      return {
+        x: h - clientY,
+        y: clientX - zoneTop,
+      };
+    }
+    const rect = this.stickZone.getBoundingClientRect();
+    return {
+      x: clientX - rect.left,
+      y: clientY - rect.top,
+    };
+  }
+
+  private clientDeltaToLocal(dClientX: number, dClientY: number): { dx: number; dy: number } {
+    if (this.rotationMode === 'cw') {
+      return { dx: dClientY, dy: -dClientX };
+    }
+    if (this.rotationMode === 'ccw') {
+      return { dx: -dClientY, dy: dClientX };
+    }
+    return { dx: dClientX, dy: dClientY };
+  }
+
   private bindJoystickEvents(): void {
     this.stickZone.addEventListener('pointerdown', (e: PointerEvent) => {
       if (this.steerPointerId !== null) return;
@@ -83,13 +123,13 @@ export class TouchControlsOverlay {
       this.steerPointerId = e.pointerId;
       this.stickZone.setPointerCapture(e.pointerId);
 
-      const rect = this.stickZone.getBoundingClientRect();
-      this.originX = e.clientX - rect.left;
-      this.originY = e.clientY - rect.top;
+      this.startClientX = e.clientX;
+      this.startClientY = e.clientY;
+      const localPos = this.clientToZoneLocal(e.clientX, e.clientY);
 
       this.stickHint.classList.add('hidden');
       this.stickBase.classList.add('active');
-      this.stickBase.style.transform = `translate(${this.originX}px, ${this.originY}px)`;
+      this.stickBase.style.transform = `translate(${localPos.x}px, ${localPos.y}px)`;
       this.stickKnob.style.transform = `translate(0px, 0px)`;
       this.steerValue = 0;
     });
@@ -97,15 +137,17 @@ export class TouchControlsOverlay {
     this.stickZone.addEventListener('pointermove', (e: PointerEvent) => {
       if (e.pointerId !== this.steerPointerId) return;
       e.preventDefault();
-      const rect = this.stickZone.getBoundingClientRect();
-      const dx = e.clientX - rect.left - this.originX;
-      const dy = e.clientY - rect.top - this.originY;
+
+      const { dx, dy } = this.clientDeltaToLocal(
+        e.clientX - this.startClientX,
+        e.clientY - this.startClientY
+      );
 
       const dist = Math.hypot(dx, dy);
       const clampedDist = Math.min(this.maxRadius, dist);
       const angle = Math.atan2(dy, dx);
       const kx = Math.cos(angle) * clampedDist;
-      const ky = Math.sin(angle) * clampedDist * 0.45; // акцент на горизонтальну вісь керма
+      const ky = Math.sin(angle) * clampedDist * 0.45;
 
       this.stickKnob.style.transform = `translate(${kx}px, ${ky}px)`;
 
@@ -162,7 +204,6 @@ export class TouchControlsOverlay {
     const nitro = this.activeButtons.nitro.size > 0;
 
     return {
-      // Натискання НІТРО на телефоні автоматично дає повний газ, щоб не треба було тиснути 2 кнопки одним пальцем!
       throttle: gas || nitro ? 1 : 0,
       brake: brake ? 1 : 0,
       steer: this.steerValue,

@@ -1,6 +1,7 @@
 import { VehiclePhysics } from '../physics/vehiclePhysics';
 import { CameraMode } from '../rendering/cameraRig';
 import { TIRE_COMPOUNDS, TireCompound, WEATHER_PRESETS, WeatherPreset } from '../world/weatherPresets';
+import { ScreenRotationMode } from './touchControls';
 
 export interface HudCallbacks {
   onSelectWeather: (index: number) => void;
@@ -8,12 +9,14 @@ export interface HudCallbacks {
   onToggleCamera: () => void;
   onToggleMute: () => void;
   onResetCar: () => void;
+  onCycleRotation: () => void;
 }
 
 export class GameHud {
   private root: HTMLElement;
   private envPanelEl!: HTMLElement;
   private drawerToggleBtn!: HTMLButtonElement;
+  private rotateBtnEl!: HTMLButtonElement;
   private speedEl!: HTMLElement;
   private gearEl!: HTMLElement;
   private rpmBarEl!: HTMLElement;
@@ -41,6 +44,7 @@ export class GameHud {
           <div class="hf-brand-row">
             <span class="hf-badge">HEAT FIVE</span>
             <span class="hf-phase-tag">ФАЗА 1</span>
+            <button class="hf-rotate-btn" id="hf-rotate-btn" type="button" title="Повернути екран у горизонтальний або вертикальний режим">↻ Екран</button>
             <button class="hf-drawer-toggle" id="hf-drawer-toggle" type="button" aria-label="Налаштування погоди та шин">⚙ Опції</button>
           </div>
 
@@ -72,7 +76,7 @@ export class GameHud {
               </div>
             </div>
             <div class="hf-action-row hf-desktop-actions">
-              <button class="hf-small-btn" id="hf-cam-btn" type="button">[C] Камера: Фіксована</button>
+              <button class="hf-small-btn" id="hf-cam-btn" type="button">[C] Камера: Фікс</button>
               <button class="hf-small-btn" id="hf-mute-btn" type="button">[M] Звук: Увімк</button>
               <button class="hf-small-btn" id="hf-reset-btn" type="button">[R] Скидання</button>
             </div>
@@ -125,6 +129,9 @@ export class GameHud {
 
     this.envPanelEl = this.root.querySelector('#hf-env-panel')!;
     this.drawerToggleBtn = this.root.querySelector('#hf-drawer-toggle') as HTMLButtonElement;
+    this.rotateBtnEl = this.root.querySelector('#hf-rotate-btn') as HTMLButtonElement;
+
+    this.rotateBtnEl.addEventListener('click', () => cb.onCycleRotation());
 
     this.drawerToggleBtn.addEventListener('click', () => {
       this.mobileDrawerOpen = !this.mobileDrawerOpen;
@@ -172,7 +179,14 @@ export class GameHud {
     resetMobBtn.addEventListener('click', () => cb.onResetCar());
   }
 
-  syncSettings(weatherIdx: number, weather: WeatherPreset, tires: TireCompound, camMode: CameraMode, muted: boolean): void {
+  syncSettings(
+    weatherIdx: number,
+    weather: WeatherPreset,
+    tires: TireCompound,
+    camMode: CameraMode,
+    muted: boolean,
+    rotMode: ScreenRotationMode = 'auto'
+  ): void {
     this.weatherBtns.forEach((b, i) => b.classList.toggle('active', i === weatherIdx));
     this.weatherSubtitleEl.textContent = weather.subtitle;
     this.tireBtnEl.textContent = `Шини: ${tires.name}`;
@@ -187,6 +201,17 @@ export class GameHud {
     const muteMob = this.root.querySelector('#hf-mute-btn-mob');
     if (camMob) camMob.textContent = camText;
     if (muteMob) muteMob.textContent = muteText;
+
+    if (rotMode === 'auto') {
+      this.rotateBtnEl.textContent = '↻ Альбом';
+      this.rotateBtnEl.classList.remove('active');
+    } else if (rotMode === 'cw') {
+      this.rotateBtnEl.textContent = '↻ Альбом 1';
+      this.rotateBtnEl.classList.add('active');
+    } else {
+      this.rotateBtnEl.textContent = '↺ Альбом 2';
+      this.rotateBtnEl.classList.add('active');
+    }
 
     void TIRE_COMPOUNDS;
   }
