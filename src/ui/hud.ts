@@ -1,5 +1,8 @@
+import * as THREE from 'three';
 import { VehiclePhysics } from '../physics/vehiclePhysics';
-import { CameraMode } from '../rendering/cameraRig';
+import { ART_STYLE_LIST, ART_STYLE_PRESETS, ArtStyleId } from '../rendering/artStyles';
+import { CameraMode, StyleLabViewPreset } from '../rendering/cameraRig';
+import { LineupCarSlot } from '../rendering/styleLabStage';
 import {
   AERO_STAGE_NAMES,
   AeroStage,
@@ -26,6 +29,10 @@ export interface HudCallbacks {
   onToggleFullscreen: () => void;
   onTuningChange: (next: TuningConfig) => void;
   onGarageOpenChange: (open: boolean) => void;
+  onSelectArtStyle: (styleId: ArtStyleId) => void;
+  onStyleLabOpenChange: (open: boolean) => void;
+  onSelectStyleLabView: (view: StyleLabViewPreset) => void;
+  onFlipLineupCars: () => boolean;
 }
 
 export class GameHud {
@@ -56,12 +63,24 @@ export class GameHud {
 
   private mobileDrawerOpen = false;
   public isGarageOpen = false;
+  public isStyleLabOpen = true;
+  private activeArtStyle: ArtStyleId = 'ashen_diorama';
+  private activeLabView: StyleLabViewPreset = 'three_quarter';
+  private styleTabBtns = new Map<ArtStyleId, HTMLButtonElement>();
+  private lineupTagEls: HTMLElement[] = [];
+  private projVec = new THREE.Vector3();
   private iosTipTimer: number | null = null;
   private currentTuning!: TuningConfig;
   private callbacks: HudCallbacks;
 
-  constructor(mount: HTMLElement, initialTuning: TuningConfig, cb: HudCallbacks) {
+  constructor(
+    mount: HTMLElement,
+    initialTuning: TuningConfig,
+    initialStyle: ArtStyleId,
+    cb: HudCallbacks
+  ) {
     this.currentTuning = { ...initialTuning };
+    this.activeArtStyle = initialStyle;
     this.callbacks = cb;
 
     this.root = document.createElement('div');
@@ -71,6 +90,7 @@ export class GameHud {
         <div class="hf-panel hf-env-panel" id="hf-env-panel">
           <div class="hf-brand-row">
             <span class="hf-badge">HEAT FIVE</span>
+            <button class="hf-stylelab-trigger" id="hf-stylelab-btn" type="button">🎨 Стилі [V]</button>
             <button class="hf-garage-trigger" id="hf-garage-btn" type="button">🔧 Тюнінг [G]</button>
             <button class="hf-fs-btn" id="hf-fs-btn" type="button" title="На весь екран">⛶</button>
             <button class="hf-rotate-btn" id="hf-rotate-btn" type="button" title="Повернути екран">↻</button>
@@ -209,10 +229,33 @@ export class GameHud {
 
       <div class="hf-surface-alert" id="hf-surface-alert"></div>
 
+      <!-- ІНТЕРАКТИВНА ВІТРИНА 4 ХУДОЖНІХ СТИЛІВ (5 авто + вулиця + гольф-клуб) -->
+      <div class="hf-stylelab-overlay open" id="hf-stylelab-overlay">
+        <div class="hf-stylelab-topbar">
+          <div class="hf-stylelab-tabs" id="hf-stylelab-tabs"></div>
+          <div class="hf-stylelab-actions">
+            <button class="hf-sl-view-btn" id="hf-sl-flip-btn" type="button">🔄 Вигляд: Перед</button>
+            <button class="hf-sl-view-btn active" id="hf-sl-view-34" type="button">🎥 Вітрина 3/4</button>
+            <button class="hf-sl-view-btn" id="hf-sl-view-game" type="button">🎮 Ракурс Гри</button>
+            <button class="hf-garage-drive-btn" id="hf-sl-drive-btn" type="button">▶ У ЗАЇЗД</button>
+          </div>
+        </div>
+
+        <div class="hf-lineup-tags" id="hf-lineup-tags"></div>
+
+        <div class="hf-stylelab-card">
+          <div class="hf-sl-card-head">
+            <span class="hf-sl-title" id="hf-sl-title"></span>
+            <span class="hf-sl-insp" id="hf-sl-insp"></span>
+          </div>
+          <div class="hf-sl-desc" id="hf-sl-desc"></div>
+        </div>
+      </div>
+
       <div class="hf-bottom-bar hf-desktop-only">
         <div class="hf-panel hf-controls-hint">
           <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> — Керування &nbsp;·&nbsp; <kbd>Пробіл</kbd> — Ручник &nbsp;·&nbsp; <kbd>Shift</kbd> — Нітро</div>
-          <div><kbd>G</kbd> — <b>Гараж і Тюнінг (5 авто)</b> &nbsp;·&nbsp; <kbd>1</kbd>–<kbd>4</kbd> — Погода &nbsp;·&nbsp; <kbd>C</kbd> — Камера</div>
+          <div><kbd>V</kbd> — <b>Вітрина 4 стилів (5 авто)</b> &nbsp;·&nbsp; <kbd>G</kbd> — <b>Тюнінг</b> &nbsp;·&nbsp; <kbd>C</kbd> — Камера</div>
         </div>
       </div>
     `;
@@ -280,11 +323,126 @@ export class GameHud {
     resetMobBtn.addEventListener('click', () => cb.onResetCar());
 
     this.buildGarageControls();
+    this.buildStyleLabControls();
     this.renderGarageState();
+    this.renderStyleLabState();
+  }
+
+  private buildStyleLabControls(): void {
+    const openBtn = this.root.querySelector('#hf-stylelab-btn') as HTMLButtonElement;
+    openBtn.addEventListener('click', () => this.toggleStyleLab(true));
+
+    const driveBtn = this.root.querySelector('#hf-sl-drive-btn') as HTMLButtonElement;
+    driveBtn.addEventListener('click', () => this.toggleStyleLab(false));
+
+    const flipBtn = this.root.querySelector('#hf-sl-flip-btn') as HTMLButtonElement;
+    flipBtn.addEventListener('click', () => {
+      const rear = this.callbacks.onFlipLineupCars();
+      flipBtn.textContent = rear ? '🔄 Вигляд: Зад' : '🔄 Вигляд: Перед';
+    });
+
+    const v34Btn = this.root.querySelector('#hf-sl-view-34') as HTMLButtonElement;
+    const vGameBtn = this.root.querySelector('#hf-sl-view-game') as HTMLButtonElement;
+    v34Btn.addEventListener('click', () => {
+      this.activeLabView = 'three_quarter';
+      v34Btn.classList.add('active');
+      vGameBtn.classList.remove('active');
+      this.callbacks.onSelectStyleLabView('three_quarter');
+    });
+    vGameBtn.addEventListener('click', () => {
+      this.activeLabView = 'game_angle';
+      vGameBtn.classList.add('active');
+      v34Btn.classList.remove('active');
+      this.callbacks.onSelectStyleLabView('game_angle');
+    });
+
+    const tabsWrap = this.root.querySelector('#hf-stylelab-tabs')!;
+    for (const sid of ART_STYLE_LIST) {
+      const p = ART_STYLE_PRESETS[sid];
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'hf-sl-tab';
+      b.dataset.styleId = sid;
+      b.textContent = p.shortLabel;
+      b.addEventListener('click', () => {
+        this.activeArtStyle = sid;
+        this.renderStyleLabState();
+        this.callbacks.onSelectArtStyle(sid);
+      });
+      tabsWrap.appendChild(b);
+      this.styleTabBtns.set(sid, b);
+    }
+
+    const tagsWrap = this.root.querySelector('#hf-lineup-tags')!;
+    CAR_CATALOG.forEach((car) => {
+      const tag = document.createElement('div');
+      tag.className = 'hf-car-nameplate';
+      tag.innerHTML = `<span class="hf-cn-name">${car.name}</span><span class="hf-cn-vibe">${car.vibeTag}</span>`;
+      tagsWrap.appendChild(tag);
+      this.lineupTagEls.push(tag);
+    });
+  }
+
+  public toggleStyleLab(force?: boolean): void {
+    const next = force !== undefined ? force : !this.isStyleLabOpen;
+    if (next && this.isGarageOpen) {
+      this.toggleGarage(false);
+    }
+    this.isStyleLabOpen = next;
+    const overlay = this.root.querySelector('#hf-stylelab-overlay')!;
+    overlay.classList.toggle('open', this.isStyleLabOpen);
+    this.callbacks.onStyleLabOpenChange(this.isStyleLabOpen);
+  }
+
+  public selectArtStyleExternal(sid: ArtStyleId): void {
+    this.activeArtStyle = sid;
+    this.renderStyleLabState();
+  }
+
+  private renderStyleLabState(): void {
+    const p = ART_STYLE_PRESETS[this.activeArtStyle];
+    this.styleTabBtns.forEach((btn, key) => {
+      btn.classList.toggle('active', key === this.activeArtStyle);
+    });
+    this.root.querySelector('#hf-sl-title')!.textContent = p.title;
+    this.root.querySelector('#hf-sl-insp')!.textContent = p.inspiration;
+    this.root.querySelector('#hf-sl-desc')!.textContent = p.description;
+    void this.activeLabView;
+  }
+
+  public updateLineupLabels(
+    camera: THREE.Camera,
+    slots: LineupCarSlot[],
+    vpW: number,
+    vpH: number
+  ): void {
+    if (!this.isStyleLabOpen) return;
+    for (let i = 0; i < this.lineupTagEls.length; i++) {
+      const el = this.lineupTagEls[i];
+      const slot = slots[i];
+      if (!slot) {
+        el.style.display = 'none';
+        continue;
+      }
+      this.projVec.copy(slot.worldPos).project(camera);
+      const sx = (this.projVec.x * 0.5 + 0.5) * vpW;
+      const sy = (-this.projVec.y * 0.5 + 0.5) * vpH;
+      if (this.projVec.z > 1 || sx < -40 || sx > vpW + 40 || sy < 30 || sy > vpH - 40) {
+        el.style.display = 'none';
+      } else {
+        el.style.display = 'flex';
+        el.style.left = `${Math.round(sx)}px`;
+        el.style.top = `${Math.round(sy + 10)}px`;
+      }
+    }
   }
 
   public toggleGarage(force?: boolean): void {
-    this.isGarageOpen = force !== undefined ? force : !this.isGarageOpen;
+    const next = force !== undefined ? force : !this.isGarageOpen;
+    if (next && this.isStyleLabOpen) {
+      this.toggleStyleLab(false);
+    }
+    this.isGarageOpen = next;
     this.root.classList.toggle('garage-open', this.isGarageOpen);
     this.garageModalEl.classList.toggle('open', this.isGarageOpen);
     this.garageBtnEl.classList.toggle('active', this.isGarageOpen);

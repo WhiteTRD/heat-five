@@ -2,12 +2,18 @@ import * as THREE from 'three';
 import { VehiclePhysics } from '../physics/vehiclePhysics';
 
 export type CameraMode = 'fixed' | 'chase';
+export type StyleLabViewPreset = 'three_quarter' | 'game_angle';
 
 export class TactileCameraRig {
   public camera: THREE.OrthographicCamera;
   public mode: CameraMode = 'fixed';
   public showcaseMode = false;
+  public styleLabMode = false;
+  public styleLabView: StyleLabViewPreset = 'three_quarter';
+
   private showcaseAngle = 0.45;
+  private styleLabOrbitOffset = 0;
+  private styleLabUserZoom = 1.0;
 
   private aspect: number;
   private baseViewHeight = 35;
@@ -23,7 +29,7 @@ export class TactileCameraRig {
 
   constructor(aspect: number) {
     this.aspect = aspect;
-    this.camera = new THREE.OrthographicCamera(-20, 20, 20, -20, 15, 135);
+    this.camera = new THREE.OrthographicCamera(-20, 20, 20, -20, 5, 150);
     this.applyFrustum();
     this.camera.position.set(0, 56, 22);
   }
@@ -31,6 +37,21 @@ export class TactileCameraRig {
   toggleMode(): CameraMode {
     this.mode = this.mode === 'fixed' ? 'chase' : 'fixed';
     return this.mode;
+  }
+
+  public resetStyleLabOrbit(): void {
+    this.styleLabOrbitOffset = 0;
+    this.styleLabUserZoom = 1.0;
+    this.applyFrustum();
+  }
+
+  public addStyleLabOrbit(deltaYaw: number): void {
+    this.styleLabOrbitOffset = Math.max(-0.68, Math.min(0.68, this.styleLabOrbitOffset + deltaYaw));
+  }
+
+  public addStyleLabZoom(delta: number): void {
+    this.styleLabUserZoom = Math.max(0.78, Math.min(2.2, this.styleLabUserZoom + delta));
+    this.applyFrustum();
   }
 
   addShake(amount: number): void {
@@ -43,11 +64,23 @@ export class TactileCameraRig {
   }
 
   private applyFrustum(): void {
-    // 1) У портретному режимі гарантуємо достатню ширину вулиці (minViewWidth)
-    const requiredHeightForPortrait = this.minViewWidth / Math.max(0.35, this.aspect);
+    if (this.styleLabMode) {
+      // Кадруємо всі 5 авто в шерензі (ширина ~17.6 м) + магазини та гольф-клуб позаду!
+      const minLineupWidth = 21.2;
+      const minLineupHeight = this.styleLabView === 'game_angle' ? 13.8 : 11.6;
+      const reqH = Math.max(minLineupHeight, minLineupWidth / Math.max(0.42, this.aspect));
+      const halfH = (reqH / this.styleLabUserZoom) * 0.5;
+      const halfW = halfH * this.aspect;
 
-    // 2) У вузькому по висоті iPhone Safari Landscape (aspect 2.1..3.2, де панель адреси з'їдає висоту!)
-    // плавно віддаляємо камеру по вертикалі (до 45 м), щоб не було ефекту «вузької щілини»!
+      this.camera.left = -halfW;
+      this.camera.right = halfW;
+      this.camera.top = halfH;
+      this.camera.bottom = -halfH;
+      this.camera.updateProjectionMatrix();
+      return;
+    }
+
+    const requiredHeightForPortrait = this.minViewWidth / Math.max(0.35, this.aspect);
     let wideBonusHeight = 0;
     if (this.aspect > 1.75) {
       wideBonusHeight = Math.min(11.0, (this.aspect - 1.75) * 8.5);
@@ -65,6 +98,35 @@ export class TactileCameraRig {
   }
 
   update(dt: number, car: VehiclePhysics): void {
+    if (this.styleLabMode) {
+      this.applyFrustum();
+      const dist = 62;
+      // three_quarter = 56° від вертикалі (34° над землею, видно фасади магазинів, капоти й арки всіх 5 машин)
+      // game_angle = 24° від вертикалі (реальний ігровий 2.5D кут огляду зверху)
+      const pitchFromVert =
+        this.styleLabView === 'three_quarter'
+          ? (56 * Math.PI) / 180
+          : (25 * Math.PI) / 180;
+      const yaw = (this.styleLabView === 'three_quarter' ? 0.06 : 0.0) + this.styleLabOrbitOffset;
+
+      const cy = Math.cos(pitchFromVert) * dist;
+      const ch = Math.sin(pitchFromVert) * dist;
+
+      const focusX = 0.1;
+      const focusY = this.styleLabView === 'three_quarter' ? 1.15 : 0.45;
+      const focusZ = this.styleLabView === 'three_quarter' ? -0.95 : -1.35;
+
+      this.camera.position.set(
+        focusX + Math.sin(yaw) * ch,
+        focusY + cy,
+        focusZ + Math.cos(yaw) * ch
+      );
+      this.camera.up.set(0, 1, 0);
+      this.lookTarget.set(focusX, focusY, focusZ);
+      this.camera.lookAt(this.lookTarget);
+      return;
+    }
+
     this.shakeTime += dt * 40;
     this.shakeTrauma = Math.max(0, this.shakeTrauma - dt * 2.8);
     const shakePow = this.shakeTrauma * this.shakeTrauma;
@@ -81,14 +143,12 @@ export class TactileCameraRig {
     }
 
     if (this.showcaseMode) {
-      // Плавний низький шоурум-обліт навколо машини в режимі Гаража, щоб роздивитися обвіс, спойлер і неон!
       this.showcaseAngle += dt * 0.42;
       const orbitDist = 42;
-      const pitchShow = (46 * Math.PI) / 180; // нижчий кут (46°), щоб було видно профіль капота, диски та інтеркулер!
+      const pitchShow = (46 * Math.PI) / 180;
       const sy = Math.cos(pitchShow) * orbitDist;
       const sh = Math.sin(pitchShow) * orbitDist;
 
-      // Центруємо авто точно у вільній правій частині екрана поруч із панеллю Гаража!
       const offsetSide = this.aspect > 1.1 ? -1.05 : 0;
       const rightVecX = Math.cos(this.showcaseAngle);
       const rightVecZ = -Math.sin(this.showcaseAngle);
@@ -114,16 +174,14 @@ export class TactileCameraRig {
     const portraitShift = this.aspect < 0.85 ? 2.4 : 0;
 
     if (this.mode === 'fixed') {
-      // Сильніший Look-Ahead у горизонтальному мобільному режимі, щоб завжди бачити перехрестя попереду!
       const lookMult = this.aspect > 1.75 ? 0.52 : 0.38;
       const targetLAX = car.vx * lookMult;
       const targetLAZ = car.vz * lookMult;
       this.smoothLookAheadX += (targetLAX - this.smoothLookAheadX) * Math.min(1, dt * 5.0);
       this.smoothLookAheadZ += (targetLAZ - this.smoothLookAheadZ) * Math.min(1, dt * 5.0);
 
-      const texelStep = 0.06;
-      const focusX = Math.round((car.x + this.smoothLookAheadX) / texelStep) * texelStep + shakeX;
-      const focusZ = Math.round((car.z + this.smoothLookAheadZ + portraitShift) / texelStep) * texelStep + shakeZ;
+      const focusX = car.x + this.smoothLookAheadX + shakeX;
+      const focusZ = car.z + this.smoothLookAheadZ + portraitShift + shakeZ;
 
       this.camera.position.set(focusX, camY, focusZ + camHoriz);
       this.camera.up.set(0, 1, 0);

@@ -1,155 +1,122 @@
 import * as THREE from 'three';
-import { FullScreenQuad, Pass } from 'three/examples/jsm/postprocessing/Pass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { ArtStyleId } from './artStyles';
+
+const STYLE_INDEX_MAP: Record<ArtStyleId, number> = {
+  ashen_diorama: 0,
+  micro_voxel: 1,
+  hd2d_noir: 2,
+  satin_touge: 3,
+};
 
 /**
- * 3D-to-Pixel Art рендер-пас, натхненний пайплайном Dead Cells (Motion Twin):
- * 1) Справжня виразна пікселізація (~2.1px) з NearestFilter — ми не ховаємо пікселі, а робимо кожен піксель художнім!
- * 2) Ступінчасте квантування яскравості (Cel-Palette Stepping) зі збереженням насиченості кольору —
- *    перетворює 3D-градієнти на соковиті «намальовані вручну» піксельні переходи світла й тіні.
- * 3) Глибокий темно-індиговий/фіолетовий чорнильний контур силуетів (замість брудного чорного)
- *    + яскравий 1px rim-блік на верхніх гранях крил, спойлерів і капотів!
+ * Фінальний художній пост-пас для 4 візуальних напрямків (працює у повній роздільності з 4x MSAA):
+ * 0 = Ashen Nocturne (Dark Souls попелясто-бурштиновий спліт-тонінг + легке кінозерно + м'яка віньєтка)
+ * 1 = Micro-Voxel Craft (чітка мікроконтрастність граней вокселів без мильного даунскейлу)
+ * 2 = HD-2D Neo-Tokyo (ефект tilt-shift мініатюри зверху/знизу кадру в дусі Octopath Traveler + тепла віньєтка)
+ * 3 = Satin Touge (чистий теплий тон сутінків із прохолодними тінями без зерна)
  */
-export class VoxelPixelPass extends Pass {
-  public pixelSize: number;
-  private scene: THREE.Scene;
-  private camera: THREE.Camera;
-  private beautyRT: THREE.WebGLRenderTarget;
-  private fsQuad: FullScreenQuad;
-  private renderWidth = 360;
-  private renderHeight = 200;
+export function createStyleGradePass(initialStyle: ArtStyleId): {
+  pass: ShaderPass;
+  setStyle: (style: ArtStyleId) => void;
+  setResolution: (w: number, h: number) => void;
+  setTime: (t: number) => void;
+} {
+  const shader = {
+    uniforms: {
+      tDiffuse: { value: null as THREE.Texture | null },
+      uStyleMode: { value: STYLE_INDEX_MAP[initialStyle] },
+      uTexel: { value: new THREE.Vector2(1 / 1280, 1 / 720) },
+      uTime: { value: 0 },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D tDiffuse;
+      uniform int uStyleMode;
+      uniform vec2 uTexel;
+      uniform float uTime;
+      varying vec2 vUv;
 
-  constructor(pixelSize: number, scene: THREE.Scene, camera: THREE.Camera) {
-    super();
-    this.pixelSize = pixelSize;
-    this.scene = scene;
-    this.camera = camera;
+      float hash12(vec2 p) {
+        vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+        p3 += dot(p3, p3.yzx + 33.33);
+        return fract((p3.x + p3.y) * p3.z);
+      }
 
-    this.beautyRT = new THREE.WebGLRenderTarget(this.renderWidth, this.renderHeight, {
-      minFilter: THREE.NearestFilter,
-      magFilter: THREE.NearestFilter,
-      type: THREE.HalfFloatType,
-      format: THREE.RGBAFormat,
-    });
-    this.beautyRT.texture.generateMipmaps = false;
+      void main() {
+        vec4 baseSample = texture2D(tDiffuse, vUv);
+        vec3 rgb = baseSample.rgb;
 
-    const depthTex = new THREE.DepthTexture(this.renderWidth, this.renderHeight);
-    depthTex.type = THREE.UnsignedIntType;
-    depthTex.minFilter = THREE.NearestFilter;
-    depthTex.magFilter = THREE.NearestFilter;
-    this.beautyRT.depthTexture = depthTex;
+        if (uStyleMode == 2) {
+          // HD-2D Піксель-Діорама: м'яка піксельна сітка 1.85px + Octopath tilt-shift боке та золотиста віньєтка!
+          vec2 pxStep = uTexel * 1.85;
+          vec2 qUv = (floor(vUv / pxStep) + 0.5) * pxStep;
+          rgb = texture2D(tDiffuse, qUv).rgb;
 
-    const mat = new THREE.ShaderMaterial({
-      uniforms: {
-        tDiffuse: { value: null },
-        tDepth: { value: null },
-        uTexelSize: { value: new THREE.Vector2(1 / this.renderWidth, 1 / this.renderHeight) },
-        uResolution: { value: new THREE.Vector2(this.renderWidth, this.renderHeight) },
-        uOutlineStrength: { value: 0.78 },
-        uRimStrength: { value: 0.22 },
-      },
-      vertexShader: /* glsl */ `
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform sampler2D tDiffuse;
-        uniform sampler2D tDepth;
-        uniform vec2 uTexelSize;
-        uniform vec2 uResolution;
-        uniform float uOutlineStrength;
-        uniform float uRimStrength;
-        varying vec2 vUv;
-
-        float readDepth(vec2 offset) {
-          return texture2D(tDepth, vUv + offset * uTexelSize).r;
-        }
-
-        void main() {
-          vec4 col = texture2D(tDiffuse, vUv);
-          vec3 rgb = col.rgb;
-
-          float dC = readDepth(vec2(0.0, 0.0));
-          float dL = readDepth(vec2(-1.0, 0.0));
-          float dR = readDepth(vec2(1.0, 0.0));
-          float dU = readDepth(vec2(0.0, 1.0));
-          float dD = readDepth(vec2(0.0, -1.0));
-
-          // 1) Ступінчаста cel-палітра у дусі Dead Cells для не-емісивних поверхонь (прибирає «мильний 3D-пластик»!)
-          float val = max(max(rgb.r, rgb.g), rgb.b);
-          if (val > 0.001 && val < 1.05) {
-            vec3 normHue = rgb / val;
-            // Підсилюємо соковитість кольору в півтінях
-            float lumaGray = dot(normHue, vec3(0.299, 0.587, 0.114));
-            normHue = mix(vec3(lumaGray), normHue, 1.18);
-            // Ступінчасті рівні освітлення (12 виразних сходинок яскравості)
-            float steppedVal = floor(val * 12.0 + 0.45) / 12.0;
-            rgb = normHue * mix(val, steppedVal, 0.52);
+          float edgeBand = smoothstep(0.27, 0.50, abs(vUv.y - 0.50));
+          if (edgeBand > 0.01) {
+            float r = edgeBand * 2.8;
+            vec3 blur = rgb * 0.28;
+            blur += texture2D(tDiffuse, qUv + vec2(-r, 0.0) * uTexel).rgb * 0.18;
+            blur += texture2D(tDiffuse, qUv + vec2(r, 0.0) * uTexel).rgb * 0.18;
+            blur += texture2D(tDiffuse, qUv + vec2(0.0, -r) * uTexel).rgb * 0.18;
+            blur += texture2D(tDiffuse, qUv + vec2(0.0, r) * uTexel).rgb * 0.18;
+            rgb = mix(rgb, blur, edgeBand * 0.78);
           }
+          float vig = smoothstep(0.96, 0.30, length((vUv - 0.5) * vec2(1.12, 1.25)));
+          rgb *= mix(0.68, 1.04, vig);
+        } else if (uStyleMode == 0) {
+          // Ashen Nocturne (Dark Souls): холодні попелясті тіні + золотисто-бурштинове тепло у світлі + делікатне зерно
+          float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+          vec3 coldAsh = vec3(0.90, 0.95, 1.06);
+          vec3 warmEmber = vec3(1.06, 0.99, 0.90);
+          rgb *= mix(coldAsh, warmEmber, smoothstep(0.08, 0.55, luma));
 
-          // 2) Зовнішній 1px контур силуету (глибоке темно-фіолетове чорнило Dead Cells замість сірого!)
-          float maxFurther = max(max(dL - dC, dR - dC), max(dU - dC, dD - dC));
-          float outline = step(0.0038, maxFurther);
+          float grain = (hash12(vUv * 920.0 + fract(uTime) * 37.0) - 0.5) * 0.014;
+          rgb = max(vec3(0.0), rgb + grain);
 
-          // 3) Внутрішній 1px rim-блік на верхніх гранях капота, спойлера, крил та дахів
-          // Підсвічуємо верхню та ліву грань об'єкта теплим/неоновим контровим світлом!
-          float topCrease = max(dU - dC, dL - dC);
-          float innerRidge = step(0.0011, abs((dL + dR + dU + dD) - 4.0 * dC)) * (1.0 - outline);
-          float rimMask = max(innerRidge, step(0.0020, topCrease) * (1.0 - outline));
+          float vig = smoothstep(1.02, 0.34, length((vUv - 0.5) * vec2(1.14, 1.22)));
+          rgb *= mix(0.68, 1.02, vig);
+        } else if (uStyleMode == 1) {
+          // Micro-Voxel Craft: легка мікрорізкість граней кубиків + чиста віньєтка
+          vec3 nL = texture2D(tDiffuse, vUv - vec2(uTexel.x, 0.0)).rgb;
+          vec3 nR = texture2D(tDiffuse, vUv + vec2(uTexel.x, 0.0)).rgb;
+          vec3 nU = texture2D(tDiffuse, vUv + vec2(0.0, uTexel.y)).rgb;
+          vec3 nD = texture2D(tDiffuse, vUv - vec2(0.0, uTexel.y)).rgb;
+          vec3 sharpen = rgb * 4.0 - (nL + nR + nU + nD);
+          rgb = max(vec3(0.0), rgb + sharpen * 0.10);
 
-          // Додаємо іскристий rim-блік на гранях
-          rgb += (rgb * 0.35 + vec3(0.06, 0.08, 0.14)) * rimMask * uRimStrength;
-
-          // Фірмовий глибокий індиго-пурпуровий контур силуету
-          vec3 inkColor = vec3(0.024, 0.018, 0.058);
-          rgb = mix(rgb, inkColor, outline * uOutlineStrength);
-
-          gl_FragColor = vec4(max(vec3(0.0), rgb), col.a);
+          float vig = smoothstep(1.05, 0.35, length((vUv - 0.5) * vec2(1.08, 1.16)));
+          rgb *= mix(0.80, 1.01, vig);
+        } else {
+          // Satin Touge: теплий вечірній серпанок і чистий контраст
+          float vig = smoothstep(1.08, 0.38, length((vUv - 0.5) * vec2(1.05, 1.12)));
+          rgb *= mix(0.84, 1.01, vig);
         }
-      `,
-    });
 
-    this.fsQuad = new FullScreenQuad(mat);
-  }
+        gl_FragColor = vec4(rgb, baseSample.a);
+      }
+    `,
+  };
 
-  override setSize(width: number, height: number): void {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const effectiveDivisor = this.pixelSize * dpr;
-    this.renderWidth = Math.max(260, Math.floor(width / effectiveDivisor));
-    this.renderHeight = Math.max(150, Math.floor(height / effectiveDivisor));
+  const pass = new ShaderPass(shader);
 
-    this.beautyRT.setSize(this.renderWidth, this.renderHeight);
-    const mat = this.fsQuad.material as THREE.ShaderMaterial;
-    mat.uniforms.uTexelSize.value.set(1 / this.renderWidth, 1 / this.renderHeight);
-    mat.uniforms.uResolution.value.set(this.renderWidth, this.renderHeight);
-  }
-
-  override render(
-    renderer: THREE.WebGLRenderer,
-    writeBuffer: THREE.WebGLRenderTarget
-  ): void {
-    renderer.setRenderTarget(this.beautyRT);
-    renderer.clear();
-    renderer.render(this.scene, this.camera);
-
-    const mat = this.fsQuad.material as THREE.ShaderMaterial;
-    mat.uniforms.tDiffuse.value = this.beautyRT.texture;
-    mat.uniforms.tDepth.value = this.beautyRT.depthTexture;
-
-    if (this.renderToScreen) {
-      renderer.setRenderTarget(null);
-    } else {
-      renderer.setRenderTarget(writeBuffer);
-      if (this.clear) renderer.clear();
-    }
-
-    this.fsQuad.render(renderer);
-  }
-
-  dispose(): void {
-    this.beautyRT.dispose();
-    this.fsQuad.dispose();
-  }
+  return {
+    pass,
+    setStyle(style: ArtStyleId) {
+      pass.uniforms.uStyleMode.value = STYLE_INDEX_MAP[style];
+    },
+    setResolution(w: number, h: number) {
+      pass.uniforms.uTexel.value.set(1 / Math.max(1, w), 1 / Math.max(1, h));
+    },
+    setTime(t: number) {
+      pass.uniforms.uTime.value = t;
+    },
+  };
 }
