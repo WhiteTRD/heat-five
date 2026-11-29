@@ -12,9 +12,10 @@ export interface LineupCarSlot {
 }
 
 /**
- * Жива вітрина всіх 5 авто прямо на нашому мальованому S-вигині біля Майстерні, Раменної та Гольф-клубу!
- * Не дублює окремий штучний подіум — натомість виставляє всі 5 машин у красиву діагональну колону
- * просто посеред справжнього живого світу стилю №1.
+ * Жива кінематографічна сцена нічної тусовки (Street Meet) на S-вигині біля Майстерні й Раменної:
+ * Замість штучної шеренги під лінійку розставляє 5 легенд «Форсажу» у живу композицію —
+ * Charger Торетто виїжджає з двору боксу, AE86 і Supra стоять під кутом біля вогнів раменної,
+ * а Silvia S15 та Skyline R34 заходять у парний дрифт по апексу S-вигину!
  */
 export class StyleLabStage {
   public group = new THREE.Group();
@@ -45,21 +46,21 @@ export class StyleLabStage {
     const shadowTex = createCarContactShadowTexture();
     this.disposables.push(shadowTex);
 
-    // Розставляємо 5 легендарних авто вздовж живого S-вигину біля Майстерні й Гольф-поля!
+    // Органічна композиція Street Meet + Tandem Drift на S-вигині!
     const poses: { x: number; z: number; yaw: number; steer: number }[] = [
-      { x: -8.6, z: 9.8, yaw: Math.PI - 0.56, steer: 0.22 },   // Hachi-Roku 86
-      { x: -4.2, z: 5.2, yaw: Math.PI - 0.62, steer: 0.25 },   // Tokyo Silvia S15
-      { x: 0.6, z: 1.0, yaw: Math.PI - 0.66, steer: 0.20 },    // Dom's Charger 70
-      { x: 5.4, z: -3.2, yaw: Math.PI - 0.62, steer: -0.18 },  // Baja Raid 4x4
-      { x: 9.8, z: -7.8, yaw: Math.PI - 0.52, steer: -0.22 },  // Skyline GT-34
+      { x: -8.6, z: 10.2, yaw: Math.PI - 0.42, steer: 0.28 },  // Trueno AE86 — на вході у вигин
+      { x: -1.8, z: 5.2, yaw: Math.PI - 0.76, steer: -0.32 },  // Silvia S15 Spec-R — у контр-рулінні дрифту!
+      { x: -7.4, z: 4.2, yaw: Math.PI - 0.92, steer: 0.22 },   // 1970 Charger R/T — чисто перед боксом майстерні (без налізання на колону!)
+      { x: 3.6, z: 0.2, yaw: Math.PI - 0.58, steer: 0.20 },    // Supra Mk4 RZ — на зовнішній дузі вигину
+      { x: 5.8, z: -6.4, yaw: Math.PI - 0.72, steer: -0.30 },  // Skyline GT-R R34 — веде пару на апексі!
     ];
 
     for (let i = 0; i < CAR_CATALOG.length; i++) {
       const spec = CAR_CATALOG[i];
       const pose = poses[i];
       const tuning = createDefaultTuning(i);
-      tuning.engineLevel = i === 1 || i === 4 ? 4 : 3;
-      tuning.aeroStage = i === 1 || i === 4 ? 3 : i === 0 || i === 2 ? 2 : 1;
+      tuning.engineLevel = 4;
+      tuning.aeroStage = i === 1 || i === 4 ? 3 : 2;
 
       const built = buildStyledCar(tuning, styleId);
       this.builtCars.push(built);
@@ -74,7 +75,7 @@ export class StyleLabStage {
       const shMat = new THREE.MeshBasicMaterial({
         map: shadowTex,
         transparent: true,
-        opacity: 0.82,
+        opacity: 0.88,
         depthWrite: false,
       });
       this.disposables.push(shGeo, shMat);
@@ -84,7 +85,7 @@ export class StyleLabStage {
       carWrap.add(sh);
 
       const baseYaw = pose.yaw;
-      carWrap.position.set(pose.x, 0.038, pose.z);
+      carWrap.position.set(pose.x, 0.018, pose.z);
       carWrap.rotation.y = this.rearViewActive ? baseYaw + Math.PI : baseYaw;
       this.group.add(carWrap);
       this.carPivots.push({ group: carWrap, baseYaw });
@@ -106,7 +107,5 @@ export class StyleLabStage {
     return this.rearViewActive;
   }
 
-  public animate(_elapsed: number): void {
-    // Живий світ вже рендериться CityDistrictRenderer!
-  }
+  public animate(_elapsed: number): void {}
 }

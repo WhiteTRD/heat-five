@@ -42,25 +42,24 @@ export class TouchControlsOverlay {
   constructor(mount: HTMLElement, onInteract?: () => void) {
     this.onInteract = onInteract;
     this.isTouchDevice =
-      'ontouchstart' in window ||
-      navigator.maxTouchPoints > 0 ||
-      window.matchMedia('(pointer: coarse)').matches;
+      window.matchMedia('(pointer: coarse)').matches ||
+      (navigator.maxTouchPoints > 0 && Math.min(window.innerWidth, window.innerHeight) < 820);
 
     this.container = document.createElement('div');
     this.container.className = `hf-touch-layer ${this.isTouchDevice ? 'touch-enabled' : ''}`;
     this.container.innerHTML = `
       <div class="hf-split-Pad" id="hf-split-pad">
-        <div class="hf-side-feedback left" id="hf-side-left"><span>◀</span></div>
-        <div class="hf-side-feedback right" id="hf-side-right"><span>▶</span></div>
+        <div class="hf-side-feedback left" id="hf-side-left"><span>&lsaquo;</span></div>
+        <div class="hf-side-feedback right" id="hf-side-right"><span>&rsaquo;</span></div>
       </div>
 
       <div class="hf-mobile-start-prompt" id="hf-start-prompt">
         <div class="hf-prompt-title">ТОРКНИСЬ ЕКРАНА, ЩОБ РУШИТИ</div>
-        <div class="hf-prompt-sub">Лівий бік ◀ · Правий бік ▶ · Обидва пальці = Дрифт / Гальмо</div>
+        <div class="hf-prompt-sub">Лівий бік &middot; Правий бік &middot; Обидва пальці = Дрифт / Гальмо</div>
       </div>
 
       <button class="hf-nitro-pill" id="hf-nitro-pill" type="button">
-        <span class="hf-nitro-icon">⚡</span> НІТРО
+        <span class="hf-nitro-icon">N2O</span> PURGE
         <span class="hf-nitro-fill" id="hf-nitro-pill-fill"></span>
       </button>
     `;

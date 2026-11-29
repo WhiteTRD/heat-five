@@ -17,8 +17,8 @@ body {
   overflow: hidden;
   overscroll-behavior: none;
   touch-action: none;
-  background: #0b0f19;
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  background: #141c2e;
+  font-family: 'Chakra Petch', -apple-system, BlinkMacSystemFont, sans-serif;
   color: #f1f5f9;
 }
 
@@ -31,7 +31,7 @@ body {
   width: 100dvw;
   height: 100dvh;
   overflow: hidden;
-  background: #0b0f19;
+  background: #141c2e;
 }
 
 #app.force-landscape-cw {
@@ -63,10 +63,11 @@ canvas {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background: radial-gradient(circle at 50% 50%, transparent 66%, rgba(20, 28, 46, 0.24) 100%);
+  background: radial-gradient(circle at 50% 50%, transparent 64%, rgba(8, 12, 24, 0.38) 100%);
   z-index: 2;
 }
 
+/* ================= АВТЕНТИЧНИЙ TUNER HUD 2000-х (БЕЗ SAAS-КАРТОК ТА ЕМОДЗІ) ================= */
 .hf-hud {
   position: absolute;
   inset: 0;
@@ -79,116 +80,312 @@ canvas {
     max(12px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
 }
 
-.hf-panel {
-  pointer-events: auto;
-  background: rgba(13, 18, 30, 0.74);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  border: 1px solid rgba(148, 163, 184, 0.18);
-  border-radius: 11px;
-  padding: 10px 13px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
-}
-
-.hf-top-bar,
-.hf-bottom-bar {
+.hf-top-bar {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  gap: 10px;
+  gap: 12px;
 }
 
+.hf-env-wrap {
+  position: relative;
+  pointer-events: auto;
+}
+
+.hf-tuner-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: linear-gradient(90deg, rgba(10, 14, 26, 0.90), rgba(16, 23, 40, 0.78));
+  border-left: 4px solid #ff9f1c;
+  border-bottom: 1px solid rgba(255, 159, 28, 0.35);
+  padding: 6px 12px 6px 10px;
+  transform: skewX(-11deg);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+}
+
+.hf-badge {
+  transform: skewX(11deg);
+  font-weight: 800;
+  font-style: italic;
+  letter-spacing: 0.08em;
+  font-size: 17px;
+  color: #f8fafc;
+  margin-right: 6px;
+  white-space: nowrap;
+}
+
+.hf-badge em {
+  color: #ff9f1c;
+  font-style: italic;
+  margin-left: 2px;
+  text-shadow: 0 0 12px rgba(255, 159, 28, 0.48);
+}
+
+.hf-skew-btn {
+  font-family: 'Chakra Petch', sans-serif;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #cbd5e1;
+  background: rgba(30, 41, 59, 0.75);
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  padding: 4px 10px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.12s ease;
+}
+
+.hf-skew-btn span {
+  display: inline-block;
+  transform: skewX(11deg);
+}
+
+.hf-skew-btn:hover {
+  border-color: #ff9f1c;
+  color: #ffffff;
+}
+
+.hf-skew-btn.accent {
+  background: rgba(255, 159, 28, 0.20);
+  border-color: #ff9f1c;
+  color: #ffe599;
+}
+
+.hf-skew-btn.active {
+  background: #ff9f1c;
+  border-color: #ff9f1c;
+  color: #090d16;
+}
+
+.hf-skew-btn.mob-only {
+  display: none;
+}
+
+.hf-setup-dropdown {
+  display: none;
+  margin-top: 6px;
+  background: rgba(9, 13, 24, 0.92);
+  border-left: 3px solid #00e5ff;
+  border-top: 1px solid rgba(148, 163, 184, 0.22);
+  border-right: 1px solid rgba(148, 163, 184, 0.22);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+  padding: 10px 12px;
+  max-width: 440px;
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.55);
+}
+
+.hf-env-wrap.drawer-open .hf-setup-dropdown {
+  display: block;
+}
+
+.hf-setup-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: #94a3b8;
+  margin-bottom: 6px;
+}
+
+.hf-weather-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+.hf-setup-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.hf-weather-btn,
+.hf-chip-btn,
+.hf-small-btn {
+  font-family: 'Chakra Petch', sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #cbd5e1;
+  background: rgba(23, 32, 51, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  padding: 4px 9px;
+  cursor: pointer;
+}
+
+.hf-weather-btn.active {
+  background: rgba(0, 229, 255, 0.18);
+  border-color: #00e5ff;
+  color: #e0f2fe;
+}
+
+.hf-chip-btn {
+  border-color: rgba(255, 159, 28, 0.5);
+  color: #ffd166;
+}
+
+/* ================= ПРАВИЙ ВЕРХНІЙ КУТ: ДРИФТ-РАХУНОК ТА РАДАР ================= */
 .hf-right-hud-stack {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 8px;
 }
 
-@media (min-width: 960px) and (min-height: 600px) and (pointer: fine) {
-  .hf-telemetry-panel {
-    position: absolute;
-    right: 20px;
-    bottom: 18px;
-  }
-}
-
-.hf-brand-row {
+.hf-score-and-map-row {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 8px;
+  align-items: flex-start;
+  gap: 10px;
 }
 
-.hf-badge {
-  font-family: 'Chakra Petch', sans-serif;
-  font-weight: 700;
+.hf-drift-hud {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+}
+
+.hf-score-inline-wrap {
+  background: linear-gradient(270deg, rgba(10, 14, 26, 0.88), rgba(10, 14, 26, 0.45));
+  border-right: 4px solid #00e5ff;
+  padding: 4px 12px 4px 18px;
+  transform: skewX(-11deg);
+  text-align: right;
+}
+
+.hf-score-label {
+  display: block;
+  transform: skewX(11deg);
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: #94a3b8;
+}
+
+.hf-score-value {
+  display: block;
+  transform: skewX(11deg);
+  font-size: 26px;
+  font-weight: 800;
   font-style: italic;
+  line-height: 1.02;
+  color: #f8fafc;
+}
+
+.hf-combo-slash {
+  display: none;
+  align-items: baseline;
+  gap: 6px;
+  background: linear-gradient(90deg, rgba(255, 159, 28, 0.92), rgba(234, 88, 12, 0.92));
+  color: #090d16;
+  padding: 3px 11px;
+  transform: skewX(-11deg);
+  box-shadow: 0 0 18px rgba(255, 159, 28, 0.42);
+}
+
+.hf-combo-slash.visible {
+  display: inline-flex;
+}
+
+.hf-combo-tag {
+  font-size: 10px;
+  font-weight: 900;
   letter-spacing: 0.08em;
+}
+
+.hf-combo-pts {
   font-size: 15px;
-  color: #fbbf24;
-  text-shadow: 0 0 12px rgba(251, 191, 36, 0.45);
-  white-space: nowrap;
+  font-weight: 900;
+  font-style: italic;
 }
 
-.hf-stylelab-trigger {
-  font-family: 'Chakra Petch', sans-serif;
-  font-size: 12px;
+.hf-combo-mult {
+  font-size: 13px;
+  font-weight: 900;
+  color: #ffffff;
+  background: #090d16;
+  padding: 0 5px;
+}
+
+.hf-minimap-frame {
+  pointer-events: auto;
+  background: rgba(9, 13, 24, 0.88);
+  border: 2px solid rgba(148, 163, 184, 0.36);
+  border-bottom-color: #ff9f1c;
+  padding: 3px;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
+}
+
+#hf-minimap {
+  width: 104px;
+  height: 104px;
+  display: block;
+}
+
+/* ================= АНАЛОГОВИЙ ТАХОМЕТР ПРАВИЙ НИЖНІЙ КУТ ================= */
+.hf-tach-cluster {
+  position: absolute;
+  right: max(8px, env(safe-area-inset-right));
+  bottom: max(4px, env(safe-area-inset-bottom));
+  width: 210px;
+  height: 180px;
+  pointer-events: none;
+  z-index: 7;
+}
+
+#hf-tach-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.hf-bottom-keys {
+  display: flex;
+  gap: 12px;
+  font-size: 10.5px;
   font-weight: 700;
-  color: #e0f2fe;
-  background: linear-gradient(135deg, rgba(14, 116, 144, 0.55), rgba(30, 64, 175, 0.55));
-  border: 1px solid rgba(125, 211, 252, 0.65);
-  border-radius: 7px;
-  padding: 3px 10px;
-  cursor: pointer;
-  white-space: nowrap;
+  letter-spacing: 0.06em;
+  color: rgba(203, 213, 225, 0.72);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
 }
 
-.hf-garage-trigger {
+kbd {
   font-family: 'Chakra Petch', sans-serif;
-  font-size: 12px;
-  font-weight: 700;
-  color: #fef3c7;
-  background: linear-gradient(135deg, rgba(217, 119, 6, 0.48), rgba(234, 88, 12, 0.48));
-  border: 1px solid rgba(251, 191, 36, 0.7);
-  border-radius: 7px;
-  padding: 3px 10px;
-  cursor: pointer;
-  white-space: nowrap;
-  box-shadow: 0 0 12px rgba(245, 158, 11, 0.28);
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 5px;
+  margin-right: 3px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(255, 159, 28, 0.45);
+  color: #ffd166;
 }
 
-.hf-garage-trigger.active {
-  background: #f59e0b;
-  color: #0f172a;
-}
-
-/* ================= ПАНЕЛЬ ШОУРУМУ ГАРАЖ / ТЮНІНГ ================= */
+/* ================= ШОУРУМ ГАРАЖА STREET SPEC ================= */
 .hf-garage-sheet {
   position: absolute;
-  left: max(14px, env(safe-area-inset-left) + 8px);
-  top: 56px;
-  bottom: max(14px, env(safe-area-inset-bottom) + 8px);
-  width: min(390px, calc(100% - 24px));
-  max-height: calc(100% - 70px);
+  left: max(14px, env(safe-area-inset-left) + 6px);
+  top: 52px;
+  bottom: max(14px, env(safe-area-inset-bottom) + 6px);
+  width: min(386px, calc(100% - 24px));
+  max-height: calc(100% - 66px);
   overflow-y: auto;
   pointer-events: auto;
   touch-action: pan-y;
-  background: rgba(10, 15, 28, 0.88);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(251, 191, 36, 0.38);
-  border-radius: 14px;
+  background: rgba(9, 13, 24, 0.92);
+  border-left: 4px solid #ff9f1c;
+  border-top: 1px solid rgba(148, 163, 184, 0.26);
+  border-right: 1px solid rgba(148, 163, 184, 0.26);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.26);
   padding: 13px 14px;
-  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.65);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.72);
   display: none;
   flex-direction: column;
   gap: 10px;
   z-index: 12;
 }
 
-.hf-hud.garage-open .hf-drawer-body,
-.hf-hud.garage-open .hf-desktop-only {
+.hf-hud.garage-open .hf-desktop-only,
+.hf-hud.garage-open .hf-setup-dropdown {
   display: none !important;
 }
 
@@ -211,51 +408,28 @@ canvas {
 }
 
 .hf-tier-badge {
-  font-family: 'Chakra Petch', sans-serif;
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 800;
   letter-spacing: 0.08em;
   padding: 1px 7px;
-  border-radius: 4px;
 }
 
-.hf-tier-badge.tier-c {
-  background: rgba(100, 116, 139, 0.35);
-  color: #cbd5e1;
-  border: 1px solid #64748b;
-}
-
-.hf-tier-badge.tier-b {
-  background: rgba(14, 165, 233, 0.28);
-  color: #7dd3fc;
-  border: 1px solid #38bdf8;
-}
-
-.hf-tier-badge.tier-a {
-  background: rgba(168, 85, 247, 0.32);
-  color: #e9d5ff;
-  border: 1px solid #c084fc;
-}
-
-.hf-tier-badge.tier-s {
-  background: linear-gradient(90deg, rgba(245, 158, 11, 0.45), rgba(244, 63, 94, 0.45));
-  color: #fef08a;
-  border: 1px solid #fbbf24;
-  box-shadow: 0 0 12px rgba(251, 191, 36, 0.45);
-}
+.hf-tier-badge.tier-c { background: #334155; color: #e2e8f0; }
+.hf-tier-badge.tier-b { background: rgba(0, 229, 255, 0.22); color: #7dd3fc; border: 1px solid #00e5ff; }
+.hf-tier-badge.tier-a { background: rgba(168, 85, 247, 0.28); color: #e9d5ff; border: 1px solid #c084fc; }
+.hf-tier-badge.tier-s { background: #ff9f1c; color: #090d16; font-weight: 900; }
 
 .hf-garage-kicker {
-  font-family: 'Chakra Petch', sans-serif;
   font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  color: #38bdf8;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: #00e5ff;
 }
 
 .hf-garage-car-title {
-  font-family: 'Chakra Petch', sans-serif;
-  font-size: 20px;
-  font-weight: 700;
+  font-size: 21px;
+  font-weight: 800;
+  font-style: italic;
   color: #f8fafc;
 }
 
@@ -266,19 +440,25 @@ canvas {
 
 .hf-garage-drive-btn {
   font-family: 'Chakra Petch', sans-serif;
-  font-size: 12.5px;
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
   padding: 7px 14px;
-  border-radius: 8px;
-  background: #fbbf24;
-  color: #0f172a;
+  background: #ff9f1c;
+  color: #090d16;
   border: none;
+  transform: skewX(-11deg);
   cursor: pointer;
   white-space: nowrap;
-  box-shadow: 0 0 16px rgba(251, 191, 36, 0.45);
 }
 
-.hf-garage-cars-row {
+.hf-garage-drive-btn span {
+  display: inline-block;
+  transform: skewX(11deg);
+}
+
+.hf-garage-cars-row,
+.hf-g-pills {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
@@ -287,56 +467,54 @@ canvas {
 .hf-car-pill,
 .hf-opt-pill {
   font-family: 'Chakra Petch', sans-serif;
-  font-size: 11.5px;
-  font-weight: 600;
+  font-size: 11px;
+  font-weight: 700;
   color: #cbd5e1;
-  background: rgba(30, 41, 59, 0.85);
-  border: 1px solid rgba(148, 163, 184, 0.25);
-  border-radius: 7px;
+  background: rgba(23, 32, 51, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.28);
   padding: 5px 9px;
   cursor: pointer;
 }
 
 .hf-car-pill.active {
-  background: rgba(251, 191, 36, 0.22);
-  border-color: #fbbf24;
-  color: #fef3c7;
+  background: rgba(255, 159, 28, 0.22);
+  border-color: #ff9f1c;
+  color: #ffe599;
 }
 
 .hf-opt-pill.active {
-  background: rgba(56, 189, 248, 0.24);
-  border-color: #38bdf8;
+  background: rgba(0, 229, 255, 0.20);
+  border-color: #00e5ff;
   color: #e0f2fe;
 }
 
 .hf-garage-stats {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 6px 12px;
-  background: rgba(15, 23, 42, 0.65);
+  gap: 7px 12px;
+  background: rgba(15, 22, 38, 0.85);
   padding: 8px 10px;
-  border-radius: 9px;
+  border-left: 2px solid #00e5ff;
 }
 
 .hf-stat-item {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  font-size: 10px;
-  font-weight: 600;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
   color: #cbd5e1;
 }
 
 .hf-stat-track {
   height: 5px;
   background: rgba(30, 41, 59, 0.95);
-  border-radius: 999px;
   overflow: hidden;
 }
 
 .hf-stat-fill {
   height: 100%;
-  border-radius: 999px;
   transition: width 0.18s ease;
 }
 
@@ -350,19 +528,13 @@ canvas {
   display: flex;
   justify-content: space-between;
   font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.07em;
+  font-weight: 800;
+  letter-spacing: 0.08em;
   color: #94a3b8;
 }
 
 .hf-g-highlight {
-  color: #fde68a;
-}
-
-.hf-g-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
+  color: #ffd166;
 }
 
 .hf-g-split-row {
@@ -381,11 +553,11 @@ canvas {
 .hf-swatch-dot {
   width: 22px;
   height: 22px;
-  border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.22);
+  border: 2px solid rgba(255, 255, 255, 0.25);
   cursor: pointer;
   color: #94a3b8;
-  font-size: 12px;
+  font-size: 8px;
+  font-weight: 800;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -393,8 +565,7 @@ canvas {
 
 .hf-swatch-dot.active {
   border-color: #ffffff;
-  transform: scale(1.16);
-  box-shadow: 0 0 10px rgba(255, 255, 255, 0.5);
+  transform: scale(1.14);
 }
 
 .hf-g-bottom-opts {
@@ -403,183 +574,33 @@ canvas {
   gap: 6px;
 }
 
-.hf-drawer-toggle,
-.hf-rotate-btn,
-.hf-fs-btn {
-  display: none;
-  font-family: 'Inter', sans-serif;
-  font-size: 12px;
-  font-weight: 600;
-  color: #e2e8f0;
-  background: rgba(51, 65, 85, 0.85);
-  border: 1px solid rgba(148, 163, 184, 0.35);
-  border-radius: 7px;
-  padding: 3px 8px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.hf-rotate-btn.active {
-  background: rgba(56, 189, 248, 0.3);
-  border-color: #38bdf8;
-  color: #e0f2fe;
-}
-
 .hf-ios-tip {
   align-self: center;
   max-width: 340px;
-  background: rgba(15, 23, 42, 0.94);
-  border: 1px solid #38bdf8;
+  background: rgba(9, 13, 24, 0.95);
+  border-left: 3px solid #00e5ff;
   color: #e0f2fe;
   font-size: 12px;
   line-height: 1.45;
   padding: 8px 13px;
-  border-radius: 10px;
   text-align: center;
   pointer-events: auto;
   display: none;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
 }
 
 .hf-ios-tip.show {
   display: block;
 }
 
-.hf-mobile-quick-actions {
-  display: none;
-  gap: 6px;
-  margin-top: 8px;
-  flex-wrap: wrap;
-}
-
-.hf-weather-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  margin-bottom: 6px;
-}
-
-.hf-weather-btn,
-.hf-chip-btn,
-.hf-small-btn {
-  font-family: 'Inter', sans-serif;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: #cbd5e1;
-  background: rgba(30, 41, 59, 0.8);
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  border-radius: 7px;
-  padding: 4px 9px;
-  cursor: pointer;
-}
-
-.hf-weather-btn.active {
-  background: rgba(56, 189, 248, 0.24);
-  border-color: #38bdf8;
-  color: #e0f2fe;
-}
-
-.hf-weather-sub {
-  font-size: 11px;
-  color: #94a3b8;
-  margin-bottom: 7px;
-}
-
-.hf-tire-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.hf-chip-btn {
-  border-color: rgba(251, 191, 36, 0.45);
-  color: #fde68a;
-}
-
-.hf-tire-desc {
-  font-size: 11px;
-  color: #94a3b8;
-}
-
-.hf-score-panel {
-  text-align: right;
-  min-width: 200px;
-}
-
-.hf-score-top-line {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.hf-score-inline-wrap {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-}
-
-.hf-score-label {
-  font-size: 9.5px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: #94a3b8;
-}
-
-.hf-score-value {
-  font-family: 'Chakra Petch', sans-serif;
-  font-size: 26px;
-  font-weight: 700;
-  line-height: 1.05;
-  color: #f8fafc;
-}
-
-.hf-combo-box {
-  display: none;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(245, 158, 11, 0.22);
-  border: 1px solid rgba(251, 191, 36, 0.48);
-}
-
-.hf-combo-box.visible {
-  display: inline-flex;
-}
-
-.hf-combo-pts {
-  font-family: 'Chakra Petch', sans-serif;
-  font-weight: 700;
-  font-size: 12.5px;
-  color: #fde68a;
-}
-
-.hf-combo-mult {
-  font-family: 'Chakra Petch', sans-serif;
-  font-weight: 700;
-  font-size: 11.5px;
-  color: #38bdf8;
-}
-
-.hf-action-row {
-  display: flex;
-  justify-content: flex-end;
-  gap: 6px;
-  margin-top: 8px;
-}
-
 .hf-surface-alert {
   align-self: center;
-  font-family: 'Chakra Petch', sans-serif;
-  font-weight: 700;
+  font-weight: 800;
+  font-style: italic;
   font-size: 12.5px;
-  letter-spacing: 0.06em;
-  padding: 4px 13px;
-  border-radius: 999px;
+  letter-spacing: 0.08em;
+  padding: 4px 14px;
+  transform: skewX(-11deg) translateY(6px);
   opacity: 0;
-  transform: translateY(6px);
   transition: all 0.16s ease;
   pointer-events: none;
   text-align: center;
@@ -587,171 +608,28 @@ canvas {
 
 .hf-surface-alert.show {
   opacity: 1;
-  transform: translateY(0);
+  transform: skewX(-11deg) translateY(0);
 }
 
 .hf-surface-alert.hydro {
-  background: rgba(14, 116, 144, 0.86);
-  border: 1px solid #38bdf8;
+  background: rgba(8, 51, 68, 0.92);
+  border-left: 4px solid #00e5ff;
   color: #e0f2fe;
 }
 
 .hf-surface-alert.ice {
-  background: rgba(30, 58, 138, 0.86);
-  border: 1px solid #93c5fd;
+  background: rgba(30, 58, 138, 0.92);
+  border-left: 4px solid #93c5fd;
   color: #eff6ff;
 }
 
 .hf-surface-alert.heat {
-  background: rgba(154, 52, 18, 0.86);
-  border: 1px solid #fb923c;
+  background: rgba(124, 45, 18, 0.92);
+  border-left: 4px solid #ff9f1c;
   color: #ffedd5;
 }
 
-.hf-controls-hint {
-  font-size: 12px;
-  line-height: 1.75;
-  color: #cbd5e1;
-}
-
-kbd {
-  display: inline-block;
-  font-family: 'Chakra Petch', sans-serif;
-  font-size: 11px;
-  font-weight: 700;
-  padding: 1px 6px;
-  margin: 0 2px;
-  border-radius: 4px;
-  background: rgba(51, 65, 85, 0.9);
-  border: 1px solid rgba(148, 163, 184, 0.35);
-  color: #f8fafc;
-}
-
-.hf-telemetry-panel {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.hf-tires-widget {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-}
-
-.hf-chassis-outline {
-  position: relative;
-  width: 34px;
-  height: 54px;
-  border-radius: 7px;
-  border: 1.5px solid rgba(148, 163, 184, 0.35);
-  background: rgba(15, 23, 42, 0.7);
-}
-
-.hf-wheel-dot {
-  position: absolute;
-  width: 6px;
-  height: 13px;
-  border-radius: 2px;
-  background: #22c55e;
-}
-
-.hf-wheel-dot.fl { top: 5px; left: -4px; }
-.hf-wheel-dot.fr { top: 5px; right: -4px; }
-.hf-wheel-dot.rl { bottom: 5px; left: -4px; }
-.hf-wheel-dot.rr { bottom: 5px; right: -4px; }
-
-.hf-wheel-dot.grip { background: #22c55e; }
-.hf-wheel-dot.drift { background: #f59e0b; }
-.hf-wheel-dot.water { background: #38bdf8; }
-.hf-wheel-dot.ice { background: #a5f3fc; }
-
-.hf-tires-caption {
-  font-size: 8.5px;
-  font-weight: 700;
-  color: #94a3b8;
-}
-
-.hf-speed-cluster {
-  min-width: 140px;
-}
-
-.hf-speed-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  margin-bottom: 4px;
-}
-
-.hf-speed-num {
-  font-family: 'Chakra Petch', sans-serif;
-  font-size: 36px;
-  font-weight: 700;
-  line-height: 0.95;
-  color: #f8fafc;
-}
-
-.hf-speed-meta {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 2px;
-}
-
-.hf-unit {
-  font-size: 9px;
-  font-weight: 700;
-  color: #94a3b8;
-}
-
-.hf-gear {
-  font-family: 'Chakra Petch', sans-serif;
-  font-size: 14px;
-  font-weight: 700;
-  padding: 0 6px;
-  border-radius: 4px;
-  background: rgba(251, 191, 36, 0.2);
-  color: #fbbf24;
-  border: 1px solid rgba(251, 191, 36, 0.4);
-}
-
-.hf-bar-group {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 3px;
-}
-
-.hf-bar-label {
-  font-size: 9px;
-  font-weight: 700;
-  width: 28px;
-  color: #94a3b8;
-}
-
-.hf-bar-track {
-  flex: 1;
-  height: 5px;
-  border-radius: 999px;
-  background: rgba(30, 41, 59, 0.9);
-  overflow: hidden;
-}
-
-.hf-bar-fill {
-  height: 100%;
-  border-radius: 999px;
-}
-
-.hf-bar-fill.rpm {
-  background: linear-gradient(90deg, #22c55e, #eab308 70%, #ef4444 95%);
-}
-
-.hf-bar-fill.nitro {
-  background: linear-gradient(90deg, #0284c7, #38bdf8, #bae6fd);
-}
-
-/* ================= ЧИСТЕ ДВОПАЛЬЦЕВЕ МОБІЛЬНЕ КЕРУВАННЯ (БЕЗ ПЕДАЛЕЙ І ДЖОЙСТИКА!) ================= */
+/* ================= МОБІЛЬНЕ ДВОПАЛЬЦЕВЕ КЕРУВАННЯ ================= */
 .hf-touch-layer {
   position: absolute;
   inset: 0;
@@ -762,12 +640,6 @@ kbd {
 
 .hf-touch-layer.touch-enabled {
   display: block;
-}
-
-@media (max-width: 959px), (max-height: 599px) {
-  .hf-touch-layer {
-    display: block;
-  }
 }
 
 .hf-split-Pad {
@@ -781,60 +653,45 @@ kbd {
 }
 
 .hf-side-feedback {
-  width: 56px;
-  height: 110px;
+  width: 52px;
+  height: 104px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 20px;
-  color: rgba(226, 232, 240, 0.24);
+  font-size: 18px;
+  color: rgba(226, 232, 240, 0.22);
   pointer-events: none;
   transition: all 0.12s ease;
 }
 
-.hf-side-feedback.left {
-  border-radius: 0 999px 999px 0;
-  padding-right: 8px;
-}
-
-.hf-side-feedback.right {
-  border-radius: 999px 0 0 999px;
-  padding-left: 8px;
-}
-
 .hf-side-feedback.active {
-  color: #fde68a;
-  background: radial-gradient(circle, rgba(251, 191, 36, 0.22) 0%, transparent 72%);
-  transform: scale(1.15);
+  color: #ff9f1c;
+  background: radial-gradient(circle, rgba(255, 159, 28, 0.22) 0%, transparent 72%);
 }
 
 .hf-mobile-start-prompt {
   position: absolute;
   left: 50%;
   bottom: 22%;
-  transform: translateX(-50%);
-  background: rgba(11, 16, 28, 0.84);
-  border: 1px solid rgba(251, 191, 36, 0.5);
-  border-radius: 12px;
+  transform: translateX(-50%) skewX(-8deg);
+  background: rgba(9, 13, 24, 0.90);
+  border-left: 4px solid #ff9f1c;
   padding: 10px 16px;
   text-align: center;
   pointer-events: none;
   white-space: nowrap;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
-  transition: opacity 0.22s ease, transform 0.22s ease;
+  transition: opacity 0.22s ease;
 }
 
 .hf-mobile-start-prompt.hidden {
   opacity: 0;
-  transform: translateX(-50%) translateY(10px);
 }
 
 .hf-prompt-title {
-  font-family: 'Chakra Petch', sans-serif;
-  font-weight: 700;
+  font-weight: 800;
   font-size: 14px;
   letter-spacing: 0.06em;
-  color: #fbbf24;
+  color: #ff9f1c;
   margin-bottom: 3px;
 }
 
@@ -843,37 +700,34 @@ kbd {
   color: #cbd5e1;
 }
 
-/* Єдина компактна кнопка НІТРО внизу по центру (також дублюється свайпом вгору!) */
 .hf-nitro-pill {
   position: absolute;
   left: 50%;
   bottom: max(12px, env(safe-area-inset-bottom) + 6px);
-  transform: translateX(-50%);
+  transform: translateX(-50%) skewX(-11deg);
   pointer-events: auto;
   touch-action: none;
   overflow: hidden;
   font-family: 'Chakra Petch', sans-serif;
-  font-weight: 700;
+  font-weight: 900;
   font-size: 13px;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.1em;
   color: #e0f2fe;
-  background: rgba(15, 23, 42, 0.72);
-  border: 1.5px solid rgba(56, 189, 248, 0.55);
-  border-radius: 999px;
+  background: rgba(9, 13, 24, 0.85);
+  border: 1.5px solid #00e5ff;
   padding: 7px 22px;
   cursor: pointer;
-  opacity: 0.5;
-  transition: transform 0.08s ease, opacity 0.15s ease;
+  opacity: 0.55;
 }
 
 .hf-nitro-pill.ready {
-  opacity: 0.92;
-  box-shadow: 0 0 16px rgba(56, 189, 248, 0.28);
+  opacity: 0.95;
+  box-shadow: 0 0 16px rgba(0, 229, 255, 0.35);
 }
 
 .hf-nitro-pill.pressed {
-  transform: translateX(-50%) scale(0.93);
-  background: rgba(14, 165, 233, 0.75);
+  transform: translateX(-50%) skewX(-11deg) scale(0.94);
+  background: rgba(0, 229, 255, 0.65);
 }
 
 .hf-nitro-fill {
@@ -881,215 +735,20 @@ kbd {
   left: 0;
   bottom: 0;
   height: 3px;
-  background: #38bdf8;
+  background: #00e5ff;
   pointer-events: none;
 }
 
 .hf-nitro-icon {
-  color: #38bdf8;
+  color: #00e5ff;
 }
 
-/* ================= ЗАГАЛЬНА МОБІЛЬНА АДАПТАЦІЯ ================= */
-@media (max-width: 959px), (max-height: 599px), (pointer: coarse) {
-  .hf-desktop-only,
-  .hf-desktop-actions,
-  .hf-tire-desc {
-    display: none !important;
-  }
-
-  .hf-hud {
-    padding: 6px max(10px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left));
-  }
-
-  .hf-panel {
-    padding: 5px 9px;
-    border-radius: 9px;
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-    background: rgba(11, 16, 28, 0.72);
-  }
-
-  .hf-brand-row {
-    margin-bottom: 0;
-  }
-
-  .hf-badge {
-    font-size: 13px;
-  }
-
-  .hf-drawer-toggle,
-  .hf-rotate-btn,
-  .hf-fs-btn {
-    display: inline-block;
-  }
-
-  .hf-drawer-body {
-    display: none;
-    margin-top: 7px;
-    padding-top: 7px;
-    border-top: 1px solid rgba(148, 163, 184, 0.2);
-    max-width: 280px;
-  }
-
-  .hf-env-panel.drawer-open .hf-drawer-body {
-    display: block;
-  }
-
-  .hf-mobile-quick-actions {
-    display: flex;
-  }
-
-  .hf-score-panel {
-    min-width: unset;
-    padding: 4px 9px;
-  }
-
-  .hf-score-value {
-    font-size: 18px;
-  }
-
-  .hf-telemetry-compact-mobile {
-    padding: 5px 9px;
-    gap: 8px;
-  }
-
-  .hf-chassis-outline {
-    width: 22px;
-    height: 36px;
-  }
-
-  .hf-wheel-dot {
-    width: 4.5px;
-    height: 8px;
-  }
-
-  .hf-tires-caption {
-    display: none;
-  }
-
-  .hf-speed-cluster {
-    min-width: 98px;
-  }
-
-  .hf-speed-num {
-    font-size: 22px;
-  }
-
-  .hf-gear {
-    font-size: 11px;
-    padding: 0 4px;
-  }
-}
-
-/* ================= ПРОСТОРИЙ IPHONE LANDSCAPE (УЛЬТРА-ТОНКИЙ 28PX ВЕРХ + БІЧНІ ПЕДАЛІ!) ================= */
-#app.is-mobile-landscape .hf-right-hud-stack {
-  flex-direction: row;
-  align-items: center;
-  gap: 6px;
-}
-
-#app.is-mobile-landscape .hf-score-inline-wrap {
-  flex-direction: row;
-  align-items: baseline;
-  gap: 5px;
-}
-
-#app.is-mobile-landscape .hf-score-value {
-  font-size: 16px;
-}
-
-#app.is-mobile-landscape .hf-tires-widget {
-  display: none;
-}
-
-#app.is-mobile-landscape .hf-telemetry-compact-mobile {
-  padding: 3px 9px;
-}
-
-#app.is-mobile-landscape .hf-speed-cluster {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: unset;
-}
-
-#app.is-mobile-landscape .hf-speed-row {
-  margin-bottom: 0;
-  gap: 5px;
-}
-
-#app.is-mobile-landscape .hf-speed-num {
-  font-size: 19px;
-}
-
-#app.is-mobile-landscape .hf-speed-meta {
-  flex-direction: row;
-  align-items: center;
-  gap: 4px;
-}
-
-#app.is-mobile-landscape .hf-bars-wrap {
-  width: 58px;
-}
-
-#app.is-mobile-landscape .hf-bar-label {
-  display: none;
-}
-
-/* У широкому Landscape розкладаємо педалі ШИРОКО ПО БОКАХ ВНИЗУ, щоб не забирати висоту екрана! */
-#app.is-mobile-landscape .hf-pedals-cluster {
-  flex-direction: row;
-  align-items: flex-end;
-  gap: 7px;
-  bottom: max(8px, env(safe-area-inset-bottom) + 4px);
-  right: max(12px, env(safe-area-inset-right) + 8px);
-}
-
-#app.is-mobile-landscape .hf-pedals-upper {
-  flex-direction: column;
-  gap: 6px;
-}
-
-#app.is-mobile-landscape .hf-touch-btn.drift,
-#app.is-mobile-landscape .hf-touch-btn.nitro {
-  width: 64px;
-  height: 36px;
-  font-size: 11px;
-  border-radius: 10px;
-}
-
-#app.is-mobile-landscape .hf-touch-btn.brake {
-  width: 60px;
-  height: 56px;
-  font-size: 10.5px;
-  border-radius: 11px;
-}
-
-#app.is-mobile-landscape .hf-touch-btn.gas {
-  width: 74px;
-  height: 76px;
-  font-size: 14.5px;
-  border-radius: 12px;
-}
-
-#app.is-mobile-landscape .hf-stick-hint {
-  bottom: 12px;
-  left: max(16px, env(safe-area-inset-left) + 12px);
-}
-
-#app.is-mobile-landscape .hf-stick-hint-ring {
-  width: 58px;
-  height: 58px;
-  padding: 0 9px;
-  font-size: 11px;
-}
-
-
-/* ================= ВІТРИНА 4 ХУДОЖНІХ СТИЛІВ (5 АВТО + ВУЛИЦЯ + ГОЛЬФ-КЛУБ) ================= */
+/* ================= ВІТРИНА STREET MEET [V] ================= */
 #app.style-lab-active .hf-touch-layer,
 #app.style-lab-active .hf-right-hud-stack,
-#app.style-lab-active .hf-bottom-bar,
-#app.style-lab-active .hf-env-panel {
+#app.style-lab-active .hf-bottom-keys,
+#app.style-lab-active .hf-env-wrap,
+#app.style-lab-active .hf-tach-cluster {
   display: none !important;
 }
 
@@ -1108,53 +767,25 @@ kbd {
 .hf-stylelab-topbar {
   position: absolute;
   top: max(10px, env(safe-area-inset-top) + 4px);
-  left: max(12px, env(safe-area-inset-left) + 6px);
-  right: max(12px, env(safe-area-inset-right) + 6px);
+  left: max(14px, env(safe-area-inset-left) + 6px);
+  right: max(14px, env(safe-area-inset-right) + 6px);
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 8px;
   pointer-events: auto;
-  background: rgba(11, 14, 22, 0.80);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  border-radius: 12px;
-  padding: 7px 10px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  background: rgba(9, 13, 24, 0.88);
+  border-left: 4px solid #ff9f1c;
+  padding: 8px 14px;
 }
 
-.hf-stylelab-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.hf-sl-tab {
-  font-family: 'Chakra Petch', sans-serif;
-  font-size: 12.5px;
-  font-weight: 700;
-  color: #cbd5e1;
-  background: rgba(30, 41, 59, 0.65);
-  border: 1px solid rgba(148, 163, 184, 0.25);
-  border-radius: 8px;
-  padding: 6px 12px;
-  cursor: pointer;
-  transition: all 0.14s ease;
-  white-space: nowrap;
-}
-
-.hf-sl-tab:hover {
-  border-color: rgba(251, 191, 36, 0.55);
+.hf-sl-heading {
+  font-size: 14px;
+  font-weight: 800;
+  font-style: italic;
+  letter-spacing: 0.08em;
   color: #f8fafc;
-}
-
-.hf-sl-tab.active {
-  background: linear-gradient(135deg, #d97706, #b45309);
-  border-color: #fbbf24;
-  color: #fffbeb;
-  box-shadow: 0 0 16px rgba(245, 158, 11, 0.35);
 }
 
 .hf-stylelab-actions {
@@ -1164,20 +795,20 @@ kbd {
 }
 
 .hf-sl-view-btn {
-  font-size: 11.5px;
-  font-weight: 600;
+  font-family: 'Chakra Petch', sans-serif;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
   color: #cbd5e1;
-  background: rgba(30, 41, 59, 0.7);
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  border-radius: 7px;
+  background: rgba(23, 32, 51, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.3);
   padding: 5px 10px;
   cursor: pointer;
-  white-space: nowrap;
 }
 
 .hf-sl-view-btn.active {
-  background: rgba(56, 189, 248, 0.22);
-  border-color: rgba(125, 211, 252, 0.75);
+  background: rgba(0, 229, 255, 0.2);
+  border-color: #00e5ff;
   color: #e0f2fe;
 }
 
@@ -1189,155 +820,76 @@ kbd {
 
 .hf-car-nameplate {
   position: absolute;
-  transform: translate(-50%, 0);
+  transform: translate(-50%, 0) skewX(-10deg);
   display: flex;
   flex-direction: column;
   align-items: center;
-  background: rgba(9, 12, 20, 0.74);
-  border: 1px solid rgba(226, 232, 240, 0.18);
-  border-radius: 7px;
-  padding: 2px 8px;
+  background: rgba(9, 13, 24, 0.88);
+  border-left: 3px solid #ff9f1c;
+  border-top: 1px solid rgba(226, 232, 240, 0.22);
+  border-right: 1px solid rgba(226, 232, 240, 0.22);
+  border-bottom: 1px solid rgba(226, 232, 240, 0.22);
+  padding: 3px 10px;
   white-space: nowrap;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+  pointer-events: auto;
+  cursor: pointer;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.55);
+}
+
+.hf-car-nameplate:hover {
+  border-color: #00e5ff;
+  background: rgba(15, 23, 42, 0.96);
 }
 
 .hf-cn-name {
   font-family: 'Chakra Petch', sans-serif;
-  font-size: 11.5px;
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 800;
+  font-style: italic;
   color: #f8fafc;
-  line-height: 1.15;
 }
 
 .hf-cn-vibe {
+  font-family: 'Chakra Petch', sans-serif;
   font-size: 8.5px;
   letter-spacing: 0.08em;
-  color: #fbbf24;
-  font-weight: 600;
-}
-
-.hf-stylelab-card {
-  position: absolute;
-  left: 50%;
-  bottom: max(10px, env(safe-area-inset-bottom) + 4px);
-  transform: translateX(-50%);
-  width: min(740px, calc(100% - 24px));
-  background: rgba(10, 13, 21, 0.80);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  border: 1px solid rgba(251, 191, 36, 0.28);
-  border-radius: 11px;
-  padding: 8px 14px;
-  pointer-events: auto;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
-}
-
-.hf-sl-card-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 10px;
-  margin-bottom: 3px;
-}
-
-.hf-sl-title {
-  font-family: 'Chakra Petch', sans-serif;
-  font-size: 14px;
+  color: #ffd166;
   font-weight: 700;
-  color: #fef3c7;
 }
 
-.hf-sl-insp {
-  font-size: 11px;
-  font-weight: 600;
-  color: #93c5fd;
-  white-space: nowrap;
-}
-
-.hf-sl-desc {
-  font-size: 12px;
-  line-height: 1.35;
-  color: #cbd5e1;
-}
-
-@media (max-width: 780px) {
-  .hf-sl-tab {
-    font-size: 11px;
-    padding: 4px 8px;
-  }
-  .hf-sl-insp {
-    display: none;
-  }
-  .hf-sl-desc {
-    font-size: 11px;
-  }
-  .hf-cn-vibe {
-    display: none;
-  }
-  .hf-car-nameplate {
-    padding: 1px 5px;
-  }
-  .hf-cn-name {
-    font-size: 9.5px;
-  }
-}
-
-
-/* ================= МІНІ-КАРТА ВІДКРИТОГО РЕГІОНУ ================= */
-.hf-score-and-map-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-}
-
-.hf-minimap-panel {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  padding: 7px 8px;
-}
-
-#hf-minimap {
-  width: 112px;
-  height: 112px;
-  border-radius: 8px;
-  border: 1px solid rgba(148, 163, 184, 0.32);
-  display: block;
-}
-
-.hf-minimap-legend {
-  font-family: 'Chakra Petch', sans-serif;
-  font-size: 8px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  color: #cbd5e1;
-  white-space: nowrap;
-}
-
-.hf-car-nameplate {
-  pointer-events: auto;
-  cursor: pointer;
-}
-
-.hf-car-nameplate:hover {
-  border-color: #fbbf24;
-  transform: translate(-50%, -2px);
-}
-
+/* ================= МОБІЛЬНА АДАПТАЦІЯ ================= */
 @media (max-width: 959px), (max-height: 599px), (pointer: coarse) {
-  .hf-minimap-panel {
-    padding: 4px;
+  .hf-desktop-only {
+    display: none !important;
   }
+
+  .hf-skew-btn.mob-only {
+    display: inline-block;
+  }
+
+  .hf-hud {
+    padding: 6px max(8px, env(safe-area-inset-right)) 6px max(8px, env(safe-area-inset-left));
+  }
+
+  .hf-badge {
+    font-size: 14px;
+  }
+
   #hf-minimap {
-    width: 68px;
-    height: 68px;
+    width: 66px;
+    height: 66px;
   }
-  .hf-minimap-legend {
-    display: none;
+
+  .hf-score-value {
+    font-size: 19px;
+  }
+
+  .hf-tach-cluster {
+    width: 146px;
+    height: 125px;
   }
 }
 
-#app.is-mobile-landscape .hf-minimap-panel {
+#app.is-mobile-landscape .hf-minimap-frame {
   display: none;
 }

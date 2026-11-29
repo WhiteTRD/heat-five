@@ -184,7 +184,7 @@ export class ProceduralSoundEngine {
 
       // Індивідуальний тембр двигуна під клас авто
       const id = car.spec.id;
-      const pitchMult = id === 'charger' ? 0.74 : id === 'raptor' ? 0.82 : id === 'ae86' ? 1.12 : 1.0;
+      const pitchMult = id === 'charger' ? 0.72 : id === 'supra' ? 0.94 : id === 'ae86' ? 1.14 : 1.0;
       const baseFreq = (34 + (safeRpm / 7500) * 144) * pitchMult;
 
       this.safeSetTarget(this.engineOscMain?.frequency, baseFreq, now, 0.03);

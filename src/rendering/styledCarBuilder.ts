@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   CAR_CATALOG,
+  CarId,
   CarSpec,
   LIVERY_LIST,
   LiveryId,
@@ -10,1048 +11,278 @@ import {
   SUSPENSION_INFO,
   TuningConfig,
 } from '../vehicles/carCatalog';
-import { ART_STYLE_PRESETS, ArtStyleId } from './artStyles';
+import { ArtStyleId } from './artStyles';
+import { createGouacheMaterial } from './gouacheShader';
 
 export interface BuiltStyledCar {
-  bodyMeshes: THREE.Mesh[];
+  bodyMeshes: THREE.Object3D[];
   wheelFL: THREE.Group;
   wheelFR: THREE.Group;
   wheelRL: THREE.Group;
   wheelRR: THREE.Group;
   tailLightMat: THREE.MeshBasicMaterial;
-  disposables: Array<{ dispose: () => void }>;
   rideBaseY: number;
+  disposables: { dispose: () => void }[];
 }
 
-export function getStyledPaintColor(hex: number, styleId: ArtStyleId): THREE.Color {
-  const preset = ART_STYLE_PRESETS[styleId];
-  const col = new THREE.Color(hex);
-  const hsl = { h: 0, s: 0, l: 0 };
-  col.getHSL(hsl);
-  col.setHSL(
-    hsl.h,
-    Math.min(1, hsl.s * preset.paintSaturationMult),
-    Math.max(0.05, Math.min(0.92, hsl.l * preset.paintLightnessMult))
-  );
-  return col;
+function normalizeGeo(raw: THREE.BufferGeometry): THREE.BufferGeometry {
+  const g = raw.index ? raw.toNonIndexed() : raw.clone();
+  if (!g.getAttribute('normal')) g.computeVertexNormals();
+  const pos = g.getAttribute('position');
+  if (!g.getAttribute('uv') && pos) {
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(pos.count * 2), 2));
+  }
+  return g;
 }
 
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0 || 1e-5)));
-  return t * t * (3 - 2 * t);
+function mergeSafe(geos: THREE.BufferGeometry[]): THREE.BufferGeometry | null {
+  if (geos.length === 0) return null;
+  const norm = geos.map(normalizeGeo);
+  const merged = mergeGeometries(norm, false);
+  for (const g of geos) g.dispose();
+  for (const ng of norm) ng.dispose();
+  return merged;
+}
+
+interface StationProfile {
+  z: number;
+  uLong: number; // 0 (ніс) .. 1 (корма)
+  halfWBottom: number;
+  halfWShoulder: number;
+  halfWDeck: number;
+  yBottom: number;
+  yShoulder: number;
+  yDeck: number;
+  yHoodCenter: number;
 }
 
 /**
- * Головний генератор автомобілів із дорослими пропорціями 2.55:1:
- * - 'micro_voxel': деталізована 5.5-см 3D-воксельна скульптура витягнутих пропорцій (~82 вокселі завдовжки!) з Voxel AO.
- * - 'tokyo_2003' | 'ashen_diorama' | 'anime_cel': справжня 3D криволінійна лофт-оболонка (44 станції × 32 профілі),
- *   опуклі крила, вигнуте лобове скло, прозорі лінзовані фари з бурштиновими поворотниками, видимий салон
- *   (ковші, кермо, підсвічені прилади Defi, каркас безпеки), труби інтеркулера, японські номери й розвал дисків!
+ * Скульптурний будівельник 5 канонічних авто «Форсажу» у мальованому гуашевому стилі:
+ * - НУЛЬ артефактів «смугастого носа» чи рваних трикутників: капот, боковини, дах/стійки та скло
+ *   побудовані як окремі автомобільні панелі з власними чистими UV-островами [0..1] та жорсткими ребрами!
+ * - Кожне авто (AE86, S15, 1970 Charger R/T, Supra Mk4, Skyline GT-R R34) має свій впізнаваний профіль,
+ *   втоплену оптику, інтеркулер / компресор HEMI та характерні задні ліхтарі!
  */
-export function buildStyledCar(tuning: TuningConfig, styleId: ArtStyleId): BuiltStyledCar {
-  return buildCurvedLoftedCar(tuning, styleId);
-}
-
-/* ============================================================================
- * РУШІЙ А: 3D КРИВОЛІНІЙНИЙ АВТОМОБІЛЬНИЙ ЛОФТ З САЛОНОМ І ДЕТАЛЯМИ СТАРОГО ФОРСАЖУ
- * ============================================================================ */
-
-function buildCurvedLoftedCar(tuning: TuningConfig, styleId: ArtStyleId): BuiltStyledCar {
-  const spec = CAR_CATALOG[tuning.carIndex];
-  const rawPaint = PAINT_SWATCHES[tuning.paintIndex];
-  const livery = LIVERY_LIST[tuning.liveryIndex ?? 0] ?? 'clean';
-  const rim = RIM_STYLES[tuning.rimIndex];
+export function buildStyledCar(
+  tuning: TuningConfig,
+  _styleId: ArtStyleId = 'painterly_gouache'
+): BuiltStyledCar {
+  const spec = CAR_CATALOG[tuning.carIndex] ?? CAR_CATALOG[1];
+  const paint = PAINT_SWATCHES[tuning.paintIndex] ?? PAINT_SWATCHES[0];
+  const rimStyle = RIM_STYLES[tuning.rimIndex] ?? RIM_STYLES[0];
   const susp = SUSPENSION_INFO[tuning.suspension];
+  const livery: LiveryId = LIVERY_LIST[tuning.liveryIndex ?? 0] ?? 'clean';
 
-  const bodyCol = getStyledPaintColor(rawPaint.bodyHex, styleId);
-  const accentCol = getStyledPaintColor(rawPaint.accentHex, styleId);
-  const disposables: Array<{ dispose: () => void }> = [];
+  const disposables: { dispose: () => void }[] = [];
+  const bodyMeshes: THREE.Object3D[] = [];
 
-  const W = spec.width;
+  const wideBonus = tuning.aeroStage === 3 ? 0.14 : tuning.aeroStage === 2 ? 0.06 : 0;
+  const W = spec.width + wideBonus;
   const L = spec.length;
-  const H = spec.chassisHeight;
   const halfL = L * 0.5;
-  const wideBonus = tuning.aeroStage === 3 ? 0.16 : tuning.aeroStage === 2 ? 0.07 : 0;
-  const rideBaseY = Math.max(0.08, spec.groundClearance + susp.rideDelta * 0.75);
-  const y0 = rideBaseY;
-
-  const tireR = 0.325 * spec.wheelScale;
-  const archR = tireR + 0.055;
-  const fAxleZ = -L * 0.305;
-  const rAxleZ = L * 0.295;
-
-  const cowlZ = spec.cabinOffsetZ - spec.cabinLength * 0.52;
-  const cabZStart = cowlZ + 0.04;
-  const cabZEnd =
-    spec.id === 'ae86'
-      ? halfL - 0.28
-      : spec.id === 'charger'
-        ? spec.cabinOffsetZ + spec.cabinLength * 0.62
-        : spec.cabinOffsetZ + spec.cabinLength * 0.50;
-
-  const cabH = spec.id === 'raptor' ? 0.50 : 0.41;
-  const windshieldTopZ = cabZStart + 0.66;
-  const roofRearZ =
-    spec.id === 'ae86'
-      ? cabZStart + 1.12
-      : spec.id === 'raptor'
-        ? cabZEnd - 0.16
-        : cabZEnd - 0.56;
-
-  // 1. Генеруємо неперервну 3D-сітку (NZ+1 станцій вздовж Z × NR точок поперечного кільця)
-  const NZ = 46;
-  const NR = 32;
-  const ringGrid: THREE.Vector3[][] = [];
-  const stationMeta: Array<{
-    z: number;
-    ySill: number;
-    yBelt: number;
-    yTop: number;
-    hasCabin: boolean;
-  }> = [];
-
-  for (let iz = 0; iz <= NZ; iz++) {
-    const tZ = iz / NZ;
-    const z = -halfL + tZ * L;
-
-    // Заокруглення кутів переднього та заднього бамперів у плані (щоб не було кутастих коробок!)
-    let planTaper = 1.0;
-    if (z < -halfL + 0.54) {
-      const u = Math.max(0.04, (z - -halfL) / 0.54);
-      planTaper = 0.68 + 0.32 * Math.pow(u, 0.52);
-    } else if (z > halfL - 0.42) {
-      const u = Math.max(0.06, (halfL - z) / 0.42);
-      planTaper = 0.78 + 0.22 * Math.pow(u, 0.55);
-    }
-
-    // Плавні об'ємні роздуття крил над передньою і задньою віссю + Coke-bottle талія посередині дверей!
-    const fBlister = Math.exp(-Math.pow((z - fAxleZ) / 0.52, 2));
-    const rBlister = Math.exp(-Math.pow((z - rAxleZ) / 0.56, 2));
-    const midPinch = spec.id === 'raptor' ? 0 : Math.exp(-Math.pow((z - 0.05) / 0.65, 2)) * 0.032;
-    const blisterAmp = 0.045 + wideBonus * 0.5;
-
-    const halfW = W * 0.5 * planTaper + (fBlister + rBlister * 1.12) * blisterAmp - midPinch;
-
-    // Нижня лінія порогу з круглими вирізами під колеса
-    const dF = Math.abs(z - fAxleZ);
-    const dR = Math.abs(z - rAxleZ);
-    let wheelArchLift = 0;
-    if (dF < archR) {
-      wheelArchLift = Math.sqrt(Math.max(0, archR * archR - dF * dF)) * 0.88;
-    } else if (dR < archR) {
-      wheelArchLift = Math.sqrt(Math.max(0, archR * archR - dR * dR)) * 0.88;
-    }
-    const endBumperSweep =
-      z < -halfL + 0.22
-        ? ((-halfL + 0.22 - z) / 0.22) * 0.045
-        : z > halfL - 0.24
-          ? ((z - (halfL - 0.24)) / 0.24) * 0.065
-          : 0;
-    const ySill = y0 + endBumperSweep;
-
-    // Висота плечової лінії крил і капота (довгий низький капот!)
-    const noseLow =
-      spec.id === 'raptor' ? 0.40 : spec.id === 'charger' ? 0.34 : spec.id === 'ae86' ? 0.23 : 0.25;
-    const hoodRise = smoothstep(-halfL, cowlZ, z);
-    let yBelt = y0 + noseLow + (H - noseLow) * Math.pow(hoodRise, 0.72);
-    // Плавна хвиля крила над арками (як у Silvia S15 та Charger 70!)
-    yBelt += fBlister * 0.025 + rBlister * (spec.id === 'charger' ? 0.055 : 0.032);
-
-    // Висота центрального гребеня (увігнутий спортивний капот -> вигнуте лобове -> купол даху -> корма)
-    let yCenterTop = yBelt - (z < cowlZ ? 0.022 * Math.sin(hoodRise * Math.PI) : 0);
-    let cabinRise = 0;
-
-    if (z >= cabZStart && z <= cabZEnd) {
-      const upRamp = smoothstep(cabZStart, windshieldTopZ, z);
-      const downRamp = 1.0 - smoothstep(roofRearZ, cabZEnd, z);
-      cabinRise = Math.min(upRamp, downRamp);
-      const roofCrown = Math.sin(cabinRise * Math.PI * 0.5);
-      yCenterTop = yBelt + cabH * roofCrown;
-    } else if (spec.id === 'raptor' && z > cabZEnd + 0.06 && z < halfL - 0.18) {
-      // Заглиблена платформа пікапа Baja Raid 4x4
-      yCenterTop = y0 + H * 0.52;
-    }
-
-    const cabTaper = 0.74 - cabinRise * 0.04;
-    const wCabTop = halfW * cabTaper;
-
-    // Будуємо 32 точки замкненого поперечного перерізу (проти годинникової стрілки з погляду +Z)
-    const rightHalf: Array<[number, number]> = [
-      [0.0, ySill + 0.01], // 0: центр днища
-      [halfW * 0.52, ySill + 0.005], // 1: днище
-      [halfW * 0.88, ySill + wheelArchLift * 0.65 + 0.01], // 2: кромка порогу / арки
-      [halfW * 0.96, ySill + wheelArchLift + (yBelt - ySill) * 0.22], // 3: нижня частина дверей
-      [halfW * 1.02, yBelt - (yBelt - ySill) * 0.34], // 4: найширше ребро боковини!
-      [halfW * 1.00, yBelt - 0.04], // 5: верхнє плече крила
-      [halfW * 0.91, yBelt + 0.012], // 6: гребінь крила (fender crest!)
-      [halfW * 0.81, yBelt + 0.016], // 7: основа стійки вікна / край капота
-      [
-         THREE.MathUtils.lerp(halfW * 0.80, wCabTop * 1.06, cabinRise),
-        THREE.MathUtils.lerp(yBelt + 0.016, yBelt + cabH * 0.34, cabinRise),
-      ], // 8: нижня третина вікна
-      [
-        THREE.MathUtils.lerp(halfW * 0.72, wCabTop * 1.02, cabinRise),
-        THREE.MathUtils.lerp(yBelt + 0.014, yBelt + cabH * 0.68, cabinRise),
-      ], // 9: верхня третина вікна
-      [
-        THREE.MathUtils.lerp(halfW * 0.58, wCabTop * 0.94, cabinRise),
-        THREE.MathUtils.lerp(yBelt + 0.008, yCenterTop - 0.018, cabinRise),
-      ], // 10: рейлінг даху
-      [
-        THREE.MathUtils.lerp(halfW * 0.30, wCabTop * 0.50, cabinRise),
-        yCenterTop - 0.004,
-      ], // 11: схил даху / капота
-      [0.0, yCenterTop], // 12: верхній центр!
-    ];
-    // Доповнимо проміжними точками для NR = 32 (16 точок праворуч включно з полюсами + 16 ліворуч)
-    const ring: THREE.Vector3[] = [];
-    // Інтерполюємо 17 точок від нижнього полюса (0) до верхнього (16) по правій стороні
-    for (let k = 0; k <= 16; k++) {
-      const f = (k / 16) * (rightHalf.length - 1);
-      const i0 = Math.floor(f);
-      const i1 = Math.min(rightHalf.length - 1, i0 + 1);
-      const a = f - i0;
-      const rx = rightHalf[i0][0] * (1 - a) + rightHalf[i1][0] * a;
-      const ry = rightHalf[i0][1] * (1 - a) + rightHalf[i1][1] * a;
-      // Вигин вітрового скла вперед по центру (wrap-around windshield!)
-      let zCurve = z;
-      if (z > cabZStart - 0.05 && z < windshieldTopZ + 0.05 && cabinRise > 0.05) {
-        const centerFactor = 1.0 - Math.min(1, Math.abs(rx) / Math.max(0.2, wCabTop));
-        zCurve -= centerFactor * 0.11 * Math.sin(cabinRise * Math.PI);
-      }
-      ring.push(new THREE.Vector3(rx, ry, zCurve));
-    }
-    // Дзеркальна ліва сторона від k = 15 до k = 1 (разом 17 + 15 = 32 точки!)
-    for (let k = 15; k >= 1; k--) {
-      const pR = ring[k];
-      ring.push(new THREE.Vector3(-pR.x, pR.y, pR.z));
-    }
-
-    ringGrid.push(ring);
-    stationMeta.push({ z, ySill, yBelt, yTop: yCenterTop, hasCabin: cabinRise > 0.10 });
-  }
-
-  // 2. Будуємо індексовану геометрію всієї оболонки, обчислюємо ідеально гладкі нормалі,
-  //    і розділяємо квади на Пофарбований Кузов та Втоплене Тоноване Скло!
-  const totalVerts = (NZ + 1) * NR + 2;
-  const rawPos = new Float32Array(totalVerts * 3);
-  const vIdx = (iz: number, ir: number) => iz * NR + ((ir + NR) % NR);
-
-  for (let iz = 0; iz <= NZ; iz++) {
-    for (let ir = 0; ir < NR; ir++) {
-      const p = ringGrid[iz][ir];
-      const o = vIdx(iz, ir) * 3;
-      rawPos[o] = p.x;
-      rawPos[o + 1] = p.y;
-      rawPos[o + 2] = p.z;
-    }
-  }
-  const frontPoleIdx = (NZ + 1) * NR;
-  const rearPoleIdx = frontPoleIdx + 1;
-  rawPos[frontPoleIdx * 3] = 0;
-  rawPos[frontPoleIdx * 3 + 1] = (stationMeta[0].ySill + stationMeta[0].yBelt) * 0.52;
-  rawPos[frontPoleIdx * 3 + 2] = -halfL - 0.025;
-
-  rawPos[rearPoleIdx * 3] = 0;
-  rawPos[rearPoleIdx * 3 + 1] = (stationMeta[NZ].ySill + stationMeta[NZ].yBelt) * 0.55;
-  rawPos[rearPoleIdx * 3 + 2] = halfL + 0.02;
-
-  const allIndices: number[] = [];
-  for (let iz = 0; iz < NZ; iz++) {
-    for (let ir = 0; ir < NR; ir++) {
-      const a = vIdx(iz, ir);
-      const b = vIdx(iz, ir + 1);
-      const c = vIdx(iz + 1, ir + 1);
-      const d = vIdx(iz + 1, ir);
-      allIndices.push(a, b, c, a, c, d);
-    }
-  }
-  for (let ir = 0; ir < NR; ir++) {
-    allIndices.push(frontPoleIdx, vIdx(0, ir + 1), vIdx(0, ir));
-    allIndices.push(rearPoleIdx, vIdx(NZ, ir), vIdx(NZ, ir + 1));
-  }
-
-  const tempSmoothGeo = new THREE.BufferGeometry();
-  tempSmoothGeo.setAttribute('position', new THREE.BufferAttribute(rawPos, 3));
-  tempSmoothGeo.setIndex(allIndices);
-  tempSmoothGeo.computeVertexNormals();
-  const smoothNrm = tempSmoothGeo.attributes.normal as THREE.BufferAttribute;
-
-  const bodyPos: number[] = [];
-  const bodyNrm: number[] = [];
-  const bodyUv: number[] = [];
-
-  const glassPos: number[] = [];
-  const glassNrm: number[] = [];
-  const glassUv: number[] = [];
-
-  const fullUVWidth = W + wideBonus + 0.08;
-  const emitVert = (
-    targetP: number[],
-    targetN: number[],
-    targetUV: number[] | null,
-    vi: number,
-    inset = 0
-  ) => {
-    const nx = smoothNrm.getX(vi);
-    const ny = smoothNrm.getY(vi);
-    const nz = smoothNrm.getZ(vi);
-    const px = rawPos[vi * 3] - nx * inset;
-    const py = rawPos[vi * 3 + 1] - ny * inset;
-    const pz = rawPos[vi * 3 + 2] - nz * inset;
-    targetP.push(px, py, pz);
-    targetN.push(nx, ny, nz);
-
-    if (targetUV) {
-      if (Math.abs(nx) > 0.62) {
-        const uS = 0.52 + Math.max(0, Math.min(1, pz / L + 0.5)) * 0.46;
-        const vS = Math.max(0.02, Math.min(0.98, (py - y0) / (H + cabH + 0.08)));
-        targetUV.push(uS, vS);
-      } else {
-        const uT = 0.02 + Math.max(0, Math.min(1, px / fullUVWidth + 0.5)) * 0.46;
-        const vT = Math.max(0.02, Math.min(0.98, 1.0 - (pz / L + 0.5)));
-        targetUV.push(uT, vT);
-      }
-    }
-  };
-
-  const bPillarZ = cabZStart + (cabZEnd - cabZStart) * 0.50;
-
-  for (let iz = 0; iz < NZ; iz++) {
-    const zMid = (stationMeta[iz].z + stationMeta[iz + 1].z) * 0.5;
-    const inCabZ = zMid > cabZStart + 0.06 && zMid < cabZEnd - 0.06;
-
-    for (let ir = 0; ir < NR; ir++) {
-      const a = vIdx(iz, ir);
-      const b = vIdx(iz, ir + 1);
-      const c = vIdx(iz + 1, ir + 1);
-      const d = vIdx(iz + 1, ir);
-
-      let isWindowQuad = false;
-      if (inCabZ && stationMeta[iz].hasCabin) {
-        const isRightSideGlass = ir >= 10 && ir <= 12;
-        const isLeftSideGlass = ir >= 19 && ir <= 21;
-        const isTopGlassZone = ir >= 13 && ir <= 18;
-
-        // Бічні вікна з пофарбованою центральною стійкою B-pillar та рамками спереду/ззаду!
-        if (
-          (isRightSideGlass || isLeftSideGlass) &&
-          zMid > cabZStart + 0.24 &&
-          zMid < cabZEnd - 0.22 &&
-          Math.abs(zMid - bPillarZ) > 0.055
-        ) {
-          isWindowQuad = true;
-        }
-        // Вигнуте лобове скло (між пофарбованими стійками A-pillars!)
-        if (isTopGlassZone && zMid > cabZStart + 0.07 && zMid < windshieldTopZ - 0.03) {
-          isWindowQuad = true;
-        }
-        // Заднє скло (між широкими задніми стійками C-pillars!)
-        if (isTopGlassZone && zMid > roofRearZ + 0.05 && zMid < cabZEnd - 0.07) {
-          isWindowQuad = true;
-        }
-      }
-
-      if (isWindowQuad) {
-        for (const vi of [a, b, c, a, c, d]) {
-          emitVert(glassPos, glassNrm, null, vi, 0.016);
-          const gx = rawPos[vi * 3];
-          const gz = rawPos[vi * 3 + 2];
-          glassUv.push(
-            Math.max(0.02, Math.min(0.98, gx / (W * 0.78) + 0.5)),
-            Math.max(0.02, Math.min(0.98, 1.0 - (gz - cabZStart) / Math.max(0.3, windshieldTopZ - cabZStart)))
-          );
-        }
-      } else {
-        for (const vi of [a, b, c, a, c, d]) {
-          emitVert(bodyPos, bodyNrm, bodyUv, vi, 0);
-        }
-      }
-    }
-  }
-  for (let ir = 0; ir < NR; ir++) {
-    for (const vi of [frontPoleIdx, vIdx(0, ir + 1), vIdx(0, ir)]) {
-      emitVert(bodyPos, bodyNrm, bodyUv, vi, 0);
-    }
-    for (const vi of [rearPoleIdx, vIdx(NZ, ir), vIdx(NZ, ir + 1)]) {
-      emitVert(bodyPos, bodyNrm, bodyUv, vi, 0);
-    }
-  }
-  tempSmoothGeo.dispose();
-
-  const bodyLoftGeo = new THREE.BufferGeometry();
-  bodyLoftGeo.setAttribute('position', new THREE.Float32BufferAttribute(bodyPos, 3));
-  bodyLoftGeo.setAttribute('normal', new THREE.Float32BufferAttribute(bodyNrm, 3));
-  bodyLoftGeo.setAttribute('uv', new THREE.Float32BufferAttribute(bodyUv, 2));
-
-  const glassLoftGeo = new THREE.BufferGeometry();
-  glassLoftGeo.setAttribute('position', new THREE.Float32BufferAttribute(glassPos, 3));
-  glassLoftGeo.setAttribute('normal', new THREE.Float32BufferAttribute(glassNrm, 3));
-  glassLoftGeo.setAttribute('uv', new THREE.Float32BufferAttribute(glassUv, 2));
-
-  const bodyGeos: THREE.BufferGeometry[] = [bodyLoftGeo];
-  const darkTrimGeos: THREE.BufferGeometry[] = [];
-  const interiorSeatGeos: THREE.BufferGeometry[] = [];
-  const chromeGeos: THREE.BufferGeometry[] = [];
-  const titaniumBlueGeos: THREE.BufferGeometry[] = [];
-  const headGeos: THREE.BufferGeometry[] = [];
-  const amberBlinkerGeos: THREE.BufferGeometry[] = [];
-  const tailGeos: THREE.BufferGeometry[] = [];
-  const clearLensGeos: THREE.BufferGeometry[] = [];
-
-  const pushClean = (arr: THREE.BufferGeometry[], g: THREE.BufferGeometry) => {
-    const ni = g.index ? g.toNonIndexed() : g;
-    if (ni !== g) g.dispose();
-    ni.computeVertexNormals();
-    if (!ni.attributes.uv) {
-      ni.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(ni.attributes.position.count * 2), 2));
-    }
-    arr.push(ni);
-  };
-
-  // 3. РЕАЛЬНИЙ САЛОН КРІЗЬ ТОНОВАНЕ СКЛО (2 ковші Recaro/Bride, торпедо з підсвіткою Defi, кермо, каркас безпеки!)
-  const tub = new THREE.BoxGeometry(W * 0.68, H * 0.65, L * 0.80);
-  tub.translate(0, y0 + H * 0.36, 0);
-  pushClean(darkTrimGeos, tub);
-
-  const seatZ = cabZStart + 0.78;
-  const seatColorHex = spec.id === 's15' || spec.id === 'ae86' ? 0x991b1b : 0x1e293b;
-  for (const side of [-1, 1]) {
-    const sx = side * W * 0.19;
-    const cushion = new THREE.BoxGeometry(0.36, 0.10, 0.42);
-    cushion.translate(sx, y0 + H * 0.55, seatZ);
-    pushClean(interiorSeatGeos, cushion);
-
-    const backrest = new THREE.BoxGeometry(0.34, 0.52, 0.10);
-    backrest.rotateX(-0.22);
-    backrest.translate(sx, y0 + H + 0.06, seatZ + 0.18);
-    pushClean(interiorSeatGeos, backrest);
-
-    const headrest = new THREE.BoxGeometry(0.22, 0.18, 0.09);
-    headrest.translate(sx, y0 + H + 0.32, seatZ + 0.24);
-    pushClean(interiorSeatGeos, headrest);
-  }
-  // Торпедо + спортивне кермо праворуч (JDM RHD!) або ліворуч (Charger/Raptor LHD!) + прилади турбіни Defi!
-  const driveSide = spec.id === 'charger' || spec.id === 'raptor' ? -1 : 1;
-  const dash = new THREE.BoxGeometry(W * 0.68, 0.20, 0.36);
-  dash.translate(0, y0 + H + 0.02, cabZStart + 0.32);
-  pushClean(darkTrimGeos, dash);
-
-  const steerWheel = new THREE.TorusGeometry(0.12, 0.02, 6, 14);
-  steerWheel.rotateX(-0.35);
-  steerWheel.translate(driveSide * W * 0.19, y0 + H + 0.10, cabZStart + 0.50);
-  pushClean(darkTrimGeos, steerWheel);
-
-  // Три світящі будильники датчиків турбіни на торпедо!
-  for (let gi = -1; gi <= 1; gi++) {
-    const gauge = new THREE.CylinderGeometry(0.028, 0.028, 0.05, 8);
-    gauge.rotateX(Math.PI / 2);
-    gauge.translate(gi * 0.07, y0 + H + 0.14, cabZStart + 0.34);
-    pushClean(amberBlinkerGeos, gauge);
-  }
-
-  // Діагональна розпірка каркаса безпеки (Roll-cage) позаду сидінь
-  if (tuning.aeroStage >= 2 || spec.id !== 'charger') {
-    const cageCross = new THREE.CylinderGeometry(0.024, 0.024, W * 0.66, 8);
-    cageCross.rotateZ(Math.PI * 0.32);
-    cageCross.translate(0, y0 + H + 0.18, seatZ + 0.42);
-    pushClean(chromeGeos, cageCross);
-  }
-
-  // Аеродинамічні бічні дзеркала JDM (Ganador стиль!)
-  for (const side of [-1, 1]) {
-    const mirrorWing = new THREE.BoxGeometry(0.17, 0.075, 0.14);
-    mirrorWing.rotateZ(side * 0.14);
-    mirrorWing.rotateY(side * -0.22);
-    mirrorWing.translate(side * (W * 0.44), y0 + H + 0.06, cabZStart + 0.28);
-    pushClean(darkTrimGeos, mirrorWing);
-  }
-
-  // 4. СПЛІТТЕР, БІЧНІ ЮБКИ, ДИФУЗОР ТА КАНАРДИ БАМПЕРА
-  if (tuning.aeroStage >= 1) {
-    const splitter = new THREE.BoxGeometry(W * 0.94 + wideBonus * 0.5, 0.038, 0.44);
-    splitter.translate(0, y0 - 0.005, -halfL + 0.24);
-    pushClean(darkTrimGeos, splitter);
-
-    // Бічні закрилки спліттера (Canards) на тюнінгованих авто
-    if (tuning.aeroStage >= 2) {
-      for (const side of [-1, 1]) {
-        const canard = new THREE.BoxGeometry(0.08, 0.025, 0.26);
-        canard.rotateX(0.22);
-        canard.translate(side * (W * 0.47 + wideBonus * 0.25), y0 + 0.11, -halfL + 0.26);
-        pushClean(darkTrimGeos, canard);
-
-        const skirt = new THREE.BoxGeometry(0.09, 0.055, rAxleZ - fAxleZ - archR * 1.9);
-        skirt.translate(side * (W * 0.49 + wideBonus * 0.35), y0 + 0.015, (fAxleZ + rAxleZ) * 0.5);
-        pushClean(darkTrimGeos, skirt);
-      }
-    }
-
-    // Ребристий задній дифузор
-    const diffBase = new THREE.BoxGeometry(W * 0.78, 0.07, 0.26);
-    diffBase.translate(0, y0 + 0.04, halfL - 0.14);
-    pushClean(darkTrimGeos, diffBase);
-    for (let fin = -2; fin <= 2; fin++) {
-      const fBox = new THREE.BoxGeometry(0.022, 0.09, 0.24);
-      fBox.translate(fin * 0.16, y0 + 0.03, halfL - 0.12);
-      pushClean(darkTrimGeos, fBox);
-    }
-  }
-
-  // 5. ЛІНЗОВАНІ ФАРИ ПІД ПРОЗОРИМ СКЛОМ, ПОВОРОТНИКИ, FMIC ТА ФІРМОВІ ДЕТАЛІ КОЖНОЇ МОДЕЛІ!
-  const noseY = y0 + (spec.id === 'raptor' ? 0.38 : spec.id === 'charger' ? 0.32 : 0.21);
-
-  if (spec.id === 'ae86') {
-    // Відкриті Pop-up фари Sprinter Trueno + бурштинові габарити в бампері + чорні бампери Panda!
-    const fBlackBump = new THREE.BoxGeometry(W * 0.90, 0.16, 0.22);
-    fBlackBump.translate(0, y0 + 0.09, -halfL + 0.12);
-    pushClean(darkTrimGeos, fBlackBump);
-
-    for (const side of [-1, 1]) {
-      const popPod = new THREE.BoxGeometry(0.25, 0.15, 0.24);
-      popPod.rotateX(0.10);
-      popPod.translate(side * W * 0.30, noseY + 0.08, -halfL + 0.20);
-      pushClean(darkTrimGeos, popPod);
-
-      const lens = new THREE.BoxGeometry(0.21, 0.10, 0.03);
-      lens.translate(side * W * 0.30, noseY + 0.08, -halfL + 0.08);
-      pushClean(headGeos, lens);
-
-      const blinker = new THREE.BoxGeometry(0.18, 0.055, 0.04);
-      blinker.translate(side * W * 0.31, y0 + 0.11, -halfL + 0.01);
-      pushClean(amberBlinkerGeos, blinker);
-
-      const tail = new THREE.BoxGeometry(0.46, 0.12, 0.06);
-      tail.translate(side * W * 0.28, y0 + H * 0.64, halfL - 0.01);
-      pushClean(tailGeos, tail);
-    }
-  } else if (spec.id === 's15') {
-    // Подвійні лінзи прожекторів Silvia S15 у темній масці під прозорим склом + кутові помаранчеві поворотники!
-    const airDam = new THREE.BoxGeometry(W * 0.56, 0.18, 0.14);
-    airDam.translate(0, y0 + 0.11, -halfL + 0.07);
-    pushClean(darkTrimGeos, airDam);
-
-    for (const side of [-1, 1]) {
-      const housing = new THREE.BoxGeometry(0.38, 0.09, 0.22);
-      housing.rotateY(side * -0.26);
-      housing.translate(side * W * 0.32, noseY + 0.02, -halfL + 0.14);
-      pushClean(darkTrimGeos, housing);
-
-      // Дві круглі ксенонові лінзи всередині фари!
-      for (const pOff of [-0.07, 0.05]) {
-        const proj = new THREE.CylinderGeometry(0.036, 0.036, 0.05, 10);
-        proj.rotateX(Math.PI / 2);
-        proj.translate(side * (W * 0.31 + pOff), noseY + 0.02, -halfL + 0.05);
-        pushClean(headGeos, proj);
-      }
-      // Бурштиновий JDM куточок поворотника
-      const cornerAmber = new THREE.BoxGeometry(0.08, 0.075, 0.12);
-      cornerAmber.rotateY(side * -0.32);
-      cornerAmber.translate(side * W * 0.43, noseY + 0.02, -halfL + 0.19);
-      pushClean(amberBlinkerGeos, cornerAmber);
-
-      // Прозорий скляний ковпак фари зверху
-      const cover = new THREE.BoxGeometry(0.40, 0.095, 0.20);
-      cover.rotateY(side * -0.26);
-      cover.translate(side * W * 0.32, noseY + 0.025, -halfL + 0.13);
-      pushClean(clearLensGeos, cover);
-
-      const tl = new THREE.BoxGeometry(0.48, 0.13, 0.07);
-      tl.rotateY(side * 0.14);
-      tl.translate(side * W * 0.29, y0 + H * 0.68, halfL - 0.02);
-      pushClean(tailGeos, tl);
-    }
-  } else if (spec.id === 'charger') {
-    // Глибока хромована паща Dodge Charger 1970 + масивний V8 Supercharger Домініка Торетто над капотом!
-    const grilleRim = new THREE.BoxGeometry(W * 0.86, 0.26, 0.14);
-    grilleRim.translate(0, y0 + 0.26, -halfL + 0.08);
-    pushClean(chromeGeos, grilleRim);
-
-    const grilleCavity = new THREE.BoxGeometry(W * 0.80, 0.19, 0.15);
-    grilleCavity.translate(0, y0 + 0.26, -halfL + 0.07);
-    pushClean(darkTrimGeos, grilleCavity);
-
-    // Вертикальна хромована перемичка решітки Charger 70!
-    const centerSplit = new THREE.BoxGeometry(0.05, 0.24, 0.16);
-    centerSplit.translate(0, y0 + 0.26, -halfL + 0.07);
-    pushClean(chromeGeos, centerSplit);
-
-    for (const side of [-1, 1]) {
-      for (const lx of [0.24, 0.34]) {
-        const roundHalo = new THREE.CylinderGeometry(0.058, 0.058, 0.05, 14);
-        roundHalo.rotateX(Math.PI / 2);
-        roundHalo.translate(side * W * lx, y0 + 0.26, -halfL + 0.01);
-        pushClean(headGeos, roundHalo);
-      }
-    }
-
-    // Ребристий корпус нагнітача V8 Blower + паливна рейка + 3 червоні дросельні заслінки BDS!
-    const hoodY = y0 + H;
-    const blowerBlock = new THREE.BoxGeometry(0.42, 0.19, 0.62);
-    blowerBlock.translate(0, hoodY + 0.05, -0.82);
-    pushClean(chromeGeos, blowerBlock);
-
-    const pulleySnout = new THREE.CylinderGeometry(0.065, 0.065, 0.22, 12);
-    pulleySnout.rotateX(Math.PI / 2);
-    pulleySnout.translate(0, hoodY + 0.06, -1.18);
-    pushClean(darkTrimGeos, pulleySnout);
-
-    const bugCatcher = new THREE.BoxGeometry(0.38, 0.14, 0.46);
-    bugCatcher.translate(0, hoodY + 0.21, -0.84);
-    pushClean(chromeGeos, bugCatcher);
-
-    for (const bx of [-0.11, 0, 0.11]) {
-      const butterfly = new THREE.CylinderGeometry(0.045, 0.045, 0.04, 12);
-      butterfly.rotateX(Math.PI / 2);
-      butterfly.translate(bx, hoodY + 0.21, -1.07);
-      pushClean(tailGeos, butterfly);
-    }
-
-    const rearBumperChrome = new THREE.BoxGeometry(W * 0.90, 0.12, 0.12);
-    rearBumperChrome.translate(0, y0 + 0.16, halfL + 0.01);
-    pushClean(chromeGeos, rearBumperChrome);
-
-    const chargerTailBar = new THREE.BoxGeometry(W * 0.78, 0.11, 0.06);
-    chargerTailBar.translate(0, y0 + H * 0.66, halfL);
-    pushClean(tailGeos, chargerTailBar);
-  } else if (spec.id === 'raptor') {
-    // Сталевий трубчастий бампер Pre-Runner, захист картера, люстра LED, каркас у кузові та 2 запаски!
-    const skid = new THREE.BoxGeometry(W * 0.56, 0.22, 0.34);
-    skid.rotateX(0.52);
-    skid.translate(0, y0 + 0.04, -halfL + 0.02);
-    pushClean(chromeGeos, skid);
-
-    const tubeBar = new THREE.CylinderGeometry(0.042, 0.042, W * 0.78, 10);
-    tubeBar.rotateZ(Math.PI / 2);
-    tubeBar.translate(0, y0 + 0.32, -halfL - 0.04);
-    pushClean(darkTrimGeos, tubeBar);
-
-    for (const side of [-1, 1]) {
-      const hl = new THREE.BoxGeometry(0.30, 0.18, 0.10);
-      hl.translate(side * W * 0.34, noseY + 0.08, -halfL + 0.06);
-      pushClean(headGeos, hl);
-
-      const amberMarker = new THREE.BoxGeometry(0.10, 0.05, 0.05);
-      amberMarker.translate(side * W * 0.14, noseY + 0.12, -halfL + 0.02);
-      pushClean(amberBlinkerGeos, amberMarker);
-
-      const rollTube = new THREE.CylinderGeometry(0.038, 0.038, 1.38, 8);
-      rollTube.rotateX(Math.PI / 2 - 0.38);
-      rollTube.translate(side * W * 0.32, y0 + H + 0.16, cabZEnd + 0.62);
-      pushClean(darkTrimGeos, rollTube);
-
-      const tl = new THREE.BoxGeometry(0.14, 0.30, 0.08);
-      tl.translate(side * W * 0.43, y0 + H * 0.64, halfL - 0.02);
-      pushClean(tailGeos, tl);
-    }
-
-    const roofBar = new THREE.BoxGeometry(W * 0.64, 0.08, 0.12);
-    roofBar.translate(0, y0 + H + cabH + 0.04, windshieldTopZ + 0.04);
-    pushClean(darkTrimGeos, roofBar);
-    for (let li = -2.5; li <= 2.5; li += 1) {
-      const pod = new THREE.CylinderGeometry(0.038, 0.038, 0.05, 10);
-      pod.rotateX(Math.PI / 2);
-      pod.translate(li * 0.19, y0 + H + cabH + 0.04, windshieldTopZ - 0.02);
-      pushClean(headGeos, pod);
-    }
-
-    const spare = new THREE.CylinderGeometry(0.36, 0.36, 0.28, 18);
-    spare.rotateZ(Math.PI / 2);
-    spare.rotateX(0.55);
-    spare.translate(0, y0 + H * 0.72, halfL - 0.72);
-    pushClean(darkTrimGeos, spare);
-  } else if (spec.id === 'r34') {
-    // Агресивна морда Skyline GT-R R34 з інтеркулером RB26, ксеноном та 4 круглими кільцями стопів!
-    const intake = new THREE.BoxGeometry(W * 0.58, 0.20, 0.14);
-    intake.translate(0, y0 + 0.12, -halfL + 0.06);
-    pushClean(darkTrimGeos, intake);
-
-    for (const side of [-1, 1]) {
-      const housing = new THREE.BoxGeometry(0.38, 0.10, 0.18);
-      housing.rotateY(side * -0.14);
-      housing.translate(side * W * 0.32, noseY + 0.04, -halfL + 0.10);
-      pushClean(darkTrimGeos, housing);
-
-      for (const pOff of [-0.07, 0.06]) {
-        const xenon = new THREE.CylinderGeometry(0.038, 0.038, 0.05, 10);
-        xenon.rotateX(Math.PI / 2);
-        xenon.translate(side * (W * 0.31 + pOff), noseY + 0.04, -halfL + 0.03);
-        pushClean(headGeos, xenon);
-      }
-      const blinker = new THREE.BoxGeometry(0.07, 0.08, 0.10);
-      blinker.translate(side * W * 0.43, noseY + 0.04, -halfL + 0.13);
-      pushClean(amberBlinkerGeos, blinker);
-
-      const cover = new THREE.BoxGeometry(0.40, 0.105, 0.16);
-      cover.rotateY(side * -0.14);
-      cover.translate(side * W * 0.32, noseY + 0.045, -halfL + 0.09);
-      pushClean(clearLensGeos, cover);
-
-      // Знамениті подвійні круглі ліхтарі Skyline R34!
-      const ringOuter = new THREE.TorusGeometry(0.078, 0.024, 8, 16);
-      ringOuter.translate(side * W * 0.34, y0 + H * 0.68, halfL - 0.01);
-      pushClean(tailGeos, ringOuter);
-
-      const ringInner = new THREE.TorusGeometry(0.058, 0.020, 8, 16);
-      ringInner.translate(side * W * 0.19, y0 + H * 0.68, halfL - 0.01);
-      pushClean(tailGeos, ringInner);
-    }
-  }
-
-  // 6. ФРОНТАЛЬНИЙ ІНТЕРКУЛЕР FMIC З ПАТРУБКАМИ, КОСИЙ ТИТАНОВИЙ ВИХЛОП HKS ТА БУКСЕРУВАЛЬНА ПЕТЛЯ!
-  if (spec.id !== 'charger' && spec.id !== 'raptor') {
-    const fmicCore = new THREE.BoxGeometry(W * 0.44, 0.15, 0.06);
-    fmicCore.translate(0, y0 + 0.11, -halfL + 0.03);
-    pushClean(chromeGeos, fmicCore);
-
-    for (const side of [-1, 1]) {
-      const boostPipe = new THREE.CylinderGeometry(0.032, 0.032, 0.16, 10);
-      boostPipe.rotateZ(Math.PI / 2);
-      boostPipe.translate(side * W * 0.25, y0 + 0.10, -halfL + 0.04);
-      pushClean(titaniumBlueGeos, boostPipe);
-    }
-  }
-
-  // Червона буксирувальна петля JDM спереду + коса титанова банка глушника з синім пропалом!
-  const towRing = new THREE.TorusGeometry(0.042, 0.012, 6, 12);
-  towRing.rotateX(Math.PI * 0.35);
-  towRing.translate(-W * 0.29, y0 + 0.06, -halfL - 0.02);
-  pushClean(tailGeos, towRing);
-
-  if (spec.id === 'charger') {
-    for (const side of [-1, 1]) {
-      const dualPipe = new THREE.CylinderGeometry(0.052, 0.056, 0.32, 12);
-      dualPipe.rotateX(Math.PI / 2);
-      dualPipe.translate(side * W * 0.28, y0 + 0.08, halfL + 0.02);
-      pushClean(chromeGeos, dualPipe);
-    }
-  } else {
-    // Фірмова JDM банка вихлопу під кутом 14° (HKS Hi-Power!)
-    const mufflerCan = new THREE.CylinderGeometry(0.072, 0.072, 0.36, 14);
-    mufflerCan.rotateX(Math.PI / 2 - 0.10);
-    mufflerCan.rotateZ(-0.22);
-    mufflerCan.translate(W * 0.27, y0 + 0.08, halfL - 0.08);
-    pushClean(chromeGeos, mufflerCan);
-
-    const burntTip = new THREE.CylinderGeometry(0.058, 0.062, 0.12, 14);
-    burntTip.rotateX(Math.PI / 2 - 0.10);
-    burntTip.rotateZ(-0.22);
-    burntTip.translate(W * 0.295, y0 + 0.09, halfL + 0.09);
-    pushClean(titaniumBlueGeos, burntTip);
-  }
-
-  // 7. СПОЙЛЕРИ ТА ВИГНУТІ КАРБОНОВІ GT-WINGS
-  if (spec.id !== 'raptor') {
-    const rearDeckTopY = stationMeta[NZ - 3].yTop;
-    const wingZ = halfL - 0.22;
-    if (tuning.aeroStage === 3 || (tuning.aeroStage >= 2 && spec.id !== 'ae86') || spec.id === 'r34') {
-      const wH = tuning.aeroStage === 3 ? 0.30 : 0.20;
-      const wSpan = W * 0.96 + wideBonus * 0.8;
-      for (const side of [-1, 1]) {
-        const swanNeck = new THREE.BoxGeometry(0.028, wH, 0.22);
-        swanNeck.rotateX(-0.24);
-        swanNeck.translate(side * W * 0.26, rearDeckTopY + wH * 0.48, wingZ);
-        pushClean(darkTrimGeos, swanNeck);
-
-        const endPlate = new THREE.BoxGeometry(0.022, 0.17, 0.32);
-        endPlate.rotateX(0.08);
-        endPlate.translate(side * wSpan * 0.5, rearDeckTopY + wH, wingZ + 0.04);
-        pushClean(darkTrimGeos, endPlate);
-      }
-      // 3D-профільоване крило з вигином по центру
-      const bladeL = new THREE.BoxGeometry(wSpan * 0.51, 0.036, 0.26);
-      bladeL.rotateX(0.11);
-      bladeL.rotateZ(0.03);
-      bladeL.translate(-wSpan * 0.245, rearDeckTopY + wH, wingZ + 0.04);
-      pushClean(darkTrimGeos, bladeL);
-
-      const bladeR = new THREE.BoxGeometry(wSpan * 0.51, 0.036, 0.26);
-      bladeR.rotateX(0.11);
-      bladeR.rotateZ(-0.03);
-      bladeR.translate(wSpan * 0.245, rearDeckTopY + wH, wingZ + 0.04);
-      pushClean(darkTrimGeos, bladeR);
-    } else if (tuning.aeroStage >= 1 || spec.id === 'ae86') {
-      const ducktail = new THREE.BoxGeometry(W * 0.84, 0.085, 0.16);
-      ducktail.rotateX(-0.38);
-      ducktail.translate(0, rearDeckTopY + 0.035, halfL - 0.11);
-      pushClean(darkTrimGeos, ducktail);
-    }
-  }
-
-  // 8. МАЛЬОВАНИЙ ГУАШЕВИЙ МАТЕРІАЛ КУЗОВА ТА СКЛА (Варіант 1 — чиста художня пластика без фото-шуму!)
-  const atlasTex = buildPainterlyCarAtlas(spec, bodyCol, accentCol, livery, tuning);
-  const glassTex = createPainterlyGlassTexture();
-  disposables.push(atlasTex, glassTex);
-
-  const bodyMat = new THREE.MeshPhysicalMaterial({
-    color: 0xffffff,
-    map: atlasTex,
-    roughness: 0.44,
+  const rideBaseY = Math.max(0.06, spec.groundClearance + susp.rideDelta);
+
+  const frontZ = -L * 0.295;
+  const rearZ = L * 0.295;
+  const wheelR = 0.285 * spec.wheelScale;
+  const wheelW = (0.22 + (tuning.aeroStage >= 2 ? 0.035 : 0)) * spec.wheelScale;
+
+  // Чи має капот бути суцільно карбоновим (100% площі капота від фар до лобового скла!)
+  const hasCarbonHood =
+    livery === 'carbon_hood' ||
+    livery === 'tokyo_tear' ||
+    (spec.id === 'ae86' && tuning.paintIndex === 3 && livery !== 'clean');
+
+  // 1. МАТЕРІАЛИ АВТОМОБІЛЬНИХ ПАНЕЛЕЙ ІЗ ГУАШЕВИМ HUE-SHIFT ШЕЙДЕРОМ
+  const sideTex = createSidePanelGouacheTexture(spec.id, paint.bodyHex, paint.accentHex, livery);
+  const topTex = createTopDeckGouacheTexture(spec.id, paint.bodyHex, paint.accentHex, livery, false);
+  const hoodTex = createTopDeckGouacheTexture(spec.id, paint.bodyHex, paint.accentHex, livery, hasCarbonHood);
+  const glassTex = createGouacheWindowTexture();
+  disposables.push(sideTex, topTex, hoodTex, glassTex);
+
+  const sideBodyMat = createGouacheMaterial({
+    map: sideTex,
+    roughness: 0.38,
     metalness: 0.14,
-    clearcoat: 0.28,
-    clearcoatRoughness: 0.34,
-    envMapIntensity: 0.65,
   });
-
-  const glassMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
+  const topBodyMat = createGouacheMaterial({
+    map: topTex,
+    roughness: 0.38,
+    metalness: 0.14,
+  });
+  const hoodPanelMat = createGouacheMaterial({
+    map: hoodTex,
+    roughness: hasCarbonHood ? 0.48 : 0.36,
+    metalness: hasCarbonHood ? 0.18 : 0.14,
+  });
+  const glassMat = createGouacheMaterial({
     map: glassTex,
-    roughness: 0.28,
+    roughness: 0.18,
     metalness: 0.12,
-    transparent: true,
-    opacity: 0.88,
   });
-
-  const darkMat = new THREE.MeshStandardMaterial({
-    color: 0x1d2330,
+  const darkTrimMat = createGouacheMaterial({
+    color: 0x181e2c,
     roughness: 0.72,
-    metalness: 0.14,
+    metalness: 0.10,
   });
-  const seatMat = new THREE.MeshStandardMaterial({
-    color: seatColorHex,
-    roughness: 0.85,
-  });
-  const chromeMat = new THREE.MeshStandardMaterial({
-    color: 0xcbd5e1,
-    roughness: 0.36,
-    metalness: 0.58,
-    envMapIntensity: 0.75,
-  });
-  const titaniumMat = new THREE.MeshStandardMaterial({
-    color: 0x60a5fa,
-    roughness: 0.34,
+  const chromeMetalMat = createGouacheMaterial({
+    color: 0xdbe4f0,
+    roughness: 0.25,
     metalness: 0.65,
   });
-  const headMat = new THREE.MeshBasicMaterial({
-    color: 0xffe49e,
+  const redAccentMat = createGouacheMaterial({
+    color: 0xc92a2a,
+    roughness: 0.42,
+    metalness: 0.25,
   });
-  const amberMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
-  const tailLightMat = new THREE.MeshBasicMaterial({ color: 0xe11d48 });
-  const clearLensMat = new THREE.MeshStandardMaterial({
-    color: 0xdbeafe,
-    transparent: true,
-    opacity: 0.32,
-    roughness: 0.20,
+  const outlineMat = new THREE.MeshBasicMaterial({
+    color: 0x131929,
+    side: THREE.BackSide,
   });
+  const headLightMat = new THREE.MeshBasicMaterial({
+    color: spec.id === 'ae86' || spec.id === 'charger' ? 0xfff0c4 : 0xe4f5ff,
+  });
+  const amberSignalMat = new THREE.MeshBasicMaterial({ color: 0xff9f1c });
+  const tailLightMat = new THREE.MeshBasicMaterial({ color: 0xe62448 });
 
   disposables.push(
-    bodyMat,
+    sideBodyMat,
+    topBodyMat,
+    hoodPanelMat,
     glassMat,
-    darkMat,
-    seatMat,
-    chromeMat,
-    titaniumMat,
-    headMat,
-    amberMat,
-    tailLightMat,
-    clearLensMat,
-    glassLoftGeo
+    darkTrimMat,
+    chromeMetalMat,
+    redAccentMat,
+    outlineMat,
+    headLightMat,
+    amberSignalMat,
+    tailLightMat
   );
 
-  const bodyMeshes: THREE.Mesh[] = [];
-  const flushGroup = (geos: THREE.BufferGeometry[], mat: THREE.Material, castShadow = true) => {
-    if (geos.length === 0) return;
-    const merged = mergeGeometries(geos);
-    for (const g of geos) g.dispose();
-    const mesh = new THREE.Mesh(merged, mat);
-    mesh.castShadow = castShadow;
-    mesh.receiveShadow = true;
-    bodyMeshes.push(mesh);
-    disposables.push(merged);
+  // 2. ПРОФІЛЬ СТАНЦІЙ КУЗОВА ПІД КОНКРЕТНУ МОДЕЛЬ АВТО!
+  const zNoseSeam = -halfL; // Капот доходить до самого переднього краю носа — НУЛЬ сторонніх смужок спереду!
+  const zCowl = -halfL * 0.24 + (spec.id === 'charger' ? 0.16 : 0);
+  const zRoofFront = zCowl + (spec.id === 'charger' ? 0.42 : 0.54);
+  const zRoofRear =
+    spec.id === 'ae86'
+      ? halfL * 0.32
+      : spec.id === 'supra'
+        ? halfL * 0.24
+        : spec.id === 'charger'
+          ? halfL * 0.28
+          : halfL * 0.26;
+  const zRearGlassEnd =
+    spec.id === 'ae86'
+      ? halfL * 0.84 // довгий похилий ліфтбек AE86!
+      : spec.id === 'supra'
+        ? halfL * 0.74
+        : halfL * 0.64;
+
+  const stations = buildModelStations(spec, W, L, rideBaseY, frontZ, rearZ, wheelR, tuning.aeroStage);
+
+  // 3. ЗБИРАЄМО ЧИСТІ ОКРЕМІ ПАНЕЛІ КУЗОВА БЕЗ РОЗРИВІВ UV!
+  const { sideGeo, hoodGeo, deckGeo, hullOutlineGeo } = buildSplitBodyPanels(
+    stations,
+    spec,
+    W,
+    L,
+    rideBaseY,
+    zNoseSeam,
+    zCowl,
+    zRoofFront,
+    zRoofRear,
+    zRearGlassEnd
+  );
+
+  disposables.push(sideGeo, hoodGeo, deckGeo, hullOutlineGeo);
+
+  const sideMesh = new THREE.Mesh(sideGeo, sideBodyMat);
+  sideMesh.castShadow = true;
+  sideMesh.receiveShadow = true;
+
+  const hoodMesh = new THREE.Mesh(hoodGeo, hoodPanelMat);
+  hoodMesh.castShadow = true;
+  hoodMesh.receiveShadow = true;
+
+  const deckMesh = new THREE.Mesh(deckGeo, topBodyMat);
+  deckMesh.castShadow = true;
+  deckMesh.receiveShadow = true;
+
+  const outlineMesh = new THREE.Mesh(hullOutlineGeo, outlineMat);
+
+  bodyMeshes.push(sideMesh, hoodMesh, deckMesh, outlineMesh);
+
+  // 4. КАБІНА: СТІЙКИ ДАХУ + МАЛЬОВАНЕ ГУАШЕВЕ СКЛО ІЗ НАХИЛОМ TUMBLEHOME
+  const { pillarsGeo, glassPanelGeo, trimWindowGeo } = buildCabinGreenhouse(
+    spec,
+    W,
+    rideBaseY,
+    zCowl,
+    zRoofFront,
+    zRoofRear,
+    zRearGlassEnd
+  );
+  disposables.push(pillarsGeo, glassPanelGeo, trimWindowGeo);
+
+  const pillarsMesh = new THREE.Mesh(pillarsGeo, paint.roofHex === paint.bodyHex ? topBodyMat : darkTrimMat);
+  pillarsMesh.castShadow = true;
+  const glassMesh = new THREE.Mesh(glassPanelGeo, glassMat);
+  const winTrimMesh = new THREE.Mesh(trimWindowGeo, darkTrimMat);
+  bodyMeshes.push(pillarsMesh, glassMesh, winTrimMesh);
+
+  // 5. ХАРАКТЕРНА ОПТИКА, ІНТЕРКУЛЕР FMIC, НАГНІТАЧ CHARGER ТА СПОЙЛЕРИ КОЖНОЇ МОДЕЛІ!
+  const trimParts: THREE.BufferGeometry[] = [];
+  const chromeParts: THREE.BufferGeometry[] = [];
+  const headParts: THREE.BufferGeometry[] = [];
+  const amberParts: THREE.BufferGeometry[] = [];
+  const tailParts: THREE.BufferGeometry[] = [];
+  const redMetalParts: THREE.BufferGeometry[] = [];
+
+  appendSignatureModelDetails(
+    spec,
+    W,
+    L,
+    rideBaseY,
+    tuning,
+    zCowl,
+    zRearGlassEnd,
+    trimParts,
+    chromeParts,
+    headParts,
+    amberParts,
+    tailParts,
+    redMetalParts
+  );
+
+  const addDetailBatch = (geos: THREE.BufferGeometry[], mat: THREE.Material, cast = false) => {
+    const mg = mergeSafe(geos);
+    if (!mg) return;
+    disposables.push(mg);
+    const m = new THREE.Mesh(mg, mat);
+    m.castShadow = cast;
+    bodyMeshes.push(m);
   };
 
-  flushGroup(bodyGeos, bodyMat);
-  const glassMesh = new THREE.Mesh(glassLoftGeo, glassMat);
-  bodyMeshes.push(glassMesh);
+  addDetailBatch(trimParts, darkTrimMat, true);
+  addDetailBatch(chromeParts, chromeMetalMat, true);
+  addDetailBatch(redMetalParts, redAccentMat, true);
+  addDetailBatch(headParts, headLightMat, false);
+  addDetailBatch(amberParts, amberSignalMat, false);
+  addDetailBatch(tailParts, tailLightMat, false);
 
-  // Тонкий ілюстративний сланцево-графітовий контур силуету авто (як у гуашевому концепті №1!)
-  if (bodyMeshes[0]) {
-    const outlineMat = new THREE.MeshBasicMaterial({
-      color: 0x1b2232,
-      side: THREE.BackSide,
-    });
-    const outlineGeo = bodyMeshes[0].geometry.clone();
-    const pAttr = outlineGeo.attributes.position;
-    const nAttr = outlineGeo.attributes.normal;
-    for (let i = 0; i < pAttr.count; i++) {
-      pAttr.setXYZ(
-        i,
-        pAttr.getX(i) + nAttr.getX(i) * 0.012,
-        pAttr.getY(i) + nAttr.getY(i) * 0.012,
-        pAttr.getZ(i) + nAttr.getZ(i) * 0.012
-      );
-    }
-    bodyMeshes.push(new THREE.Mesh(outlineGeo, outlineMat));
-    disposables.push(outlineGeo, outlineMat);
-  }
-  void styleId;
+  // 6. КОЛЕСА З ГЛИБОКОЮ ПОЛИЦЕЮ, СУПОРТАМИ Й ЛЕГКИМ СТЕНС-РОЗВАЛОМ
+  const camber = tuning.suspension === 'stance' ? 0.085 : tuning.suspension === 'street' ? 0.035 : 0.0;
+  const trackX = W * 0.465;
 
-  flushGroup(darkTrimGeos, darkMat);
-  flushGroup(interiorSeatGeos, seatMat, false);
-  flushGroup(chromeGeos, chromeMat);
-  flushGroup(titaniumBlueGeos, titaniumMat);
-  flushGroup(headGeos, headMat, false);
-  flushGroup(amberBlinkerGeos, amberMat, false);
-  flushGroup(tailGeos, tailLightMat, false);
-  flushGroup(clearLensGeos, clearLensMat, false);
+  const wheelFL = buildConcaveWheel(wheelR, wheelW, rimStyle.hex, true, camber, disposables);
+  const wheelFR = buildConcaveWheel(wheelR, wheelW, rimStyle.hex, false, camber, disposables);
+  const wheelRL = buildConcaveWheel(wheelR, wheelW, rimStyle.hex, true, camber, disposables);
+  const wheelRR = buildConcaveWheel(wheelR, wheelW, rimStyle.hex, false, camber, disposables);
 
-  // Японські світящі номерні знаки JDM спереду і ззаду!
-  if (spec.id !== 'raptor') {
-    const plateCode =
-      spec.id === 'ae86'
-        ? '86-23'
-        : spec.id === 's15'
-          ? '15-03'
-          : spec.id === 'r34'
-            ? '34-99'
-            : '70-01';
-    const plateTex = createJdmLicensePlateTexture(plateCode);
-    const plateMat = new THREE.MeshBasicMaterial({ map: plateTex });
-    const fPlateGeo = new THREE.PlaneGeometry(0.33, 0.165);
-    const fPlate = new THREE.Mesh(fPlateGeo, plateMat);
-    fPlate.rotation.y = Math.PI;
-    fPlate.position.set(
-      spec.id === 's15' || spec.id === 'r34' ? W * 0.27 : 0,
-      y0 + 0.13,
-      -halfL - 0.028
-    );
-    bodyMeshes.push(fPlate);
-
-    const rPlateGeo = new THREE.PlaneGeometry(0.33, 0.165);
-    const rPlate = new THREE.Mesh(rPlateGeo, plateMat);
-    rPlate.position.set(0, y0 + H * 0.48, halfL + 0.024);
-    bodyMeshes.push(rPlate);
-    disposables.push(plateTex, plateMat, fPlateGeo, rPlateGeo);
-  }
-
-  // 9. ГЛИБОКІ ТЮНІНГ-ДИСКИ З РОЗВАЛОМ (NEGATIVE CAMBER), ХРОМ-ПОЛКОЮ, СПИЦЯМИ Й ГАЛЬМАМИ BREMBO!
-  const wheelFL = new THREE.Group();
-  const wheelFR = new THREE.Group();
-  const wheelRL = new THREE.Group();
-  const wheelRR = new THREE.Group();
-
-  const tireW = (tuning.aeroStage >= 2 ? 0.29 : 0.25) * spec.wheelScale;
-  const camberRad =
-    spec.id === 'raptor' || spec.id === 'charger'
-      ? 0.0
-      : tuning.suspension === 'stance'
-        ? 0.075 // -4.3° дрифт-розвал!
-        : 0.045;
-
-  const sidewallTex = createTireSidewallTexture();
-  const tireMat = new THREE.MeshStandardMaterial({
-    color: 0x161920,
-    roughness: 0.88,
-    metalness: 0.06,
-  });
-  const sidewallMat = new THREE.MeshStandardMaterial({
-    map: sidewallTex,
-    transparent: true,
-    roughness: 0.85,
-    depthWrite: false,
-  });
-  // Легкий темний наліт гальмівного пилу на спицях і полиці диска (живий бойовий стан!)
-  const dustedRimCol = new THREE.Color(rim.hex).multiplyScalar(0.84);
-  const rimSpokeMat = new THREE.MeshStandardMaterial({
-    color: dustedRimCol,
-    roughness: 0.36,
-    metalness: 0.72,
-    envMapIntensity: 1.05,
-  });
-  const chromeLipMat = new THREE.MeshStandardMaterial({
-    color: 0xbac4d0,
-    roughness: 0.24,
-    metalness: 0.86,
-    envMapIntensity: 1.15,
-  });
-  const rotorMat = new THREE.MeshStandardMaterial({ color: 0x566170, roughness: 0.38, metalness: 0.80 });
-  const caliperMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.38, metalness: 0.30 });
-  disposables.push(sidewallTex, tireMat, sidewallMat, rimSpokeMat, chromeLipMat, rotorMat, caliperMat);
-
-  const buildTunerWheel = (wg: THREE.Group, wx: number, wz: number, isRight: boolean) => {
-    const outSign = isRight ? 1 : -1;
-    const tiltGroup = new THREE.Group();
-    tiltGroup.rotation.z = outSign * camberRad;
-    wg.add(tiltGroup);
-
-    // Округлий профіль шини з м'яким плечем протектора
-    const tireGeo = new THREE.CylinderGeometry(tireR, tireR, tireW * 0.86, 24);
-    tireGeo.rotateZ(Math.PI / 2);
-    const shoulderL = new THREE.TorusGeometry(tireR * 0.88, tireR * 0.12, 8, 24);
-    shoulderL.rotateY(Math.PI / 2);
-    shoulderL.translate(-tireW * 0.38, 0, 0);
-    const shoulderR = new THREE.TorusGeometry(tireR * 0.88, tireR * 0.12, 8, 24);
-    shoulderR.rotateY(Math.PI / 2);
-    shoulderR.translate(tireW * 0.38, 0, 0);
-
-    const fullTireGeo = mergeGeometries([tireGeo, shoulderL, shoulderR]);
-    tireGeo.dispose();
-    shoulderL.dispose();
-    shoulderR.dispose();
-    const tireMesh = new THREE.Mesh(fullTireGeo, tireMat);
-    tireMesh.castShadow = true;
-    tiltGroup.add(tireMesh);
-    disposables.push(fullTireGeo);
-
-    // Внутрішня темна чаша + перфорований гальмівний диск + супорт Brembo
-    const cavity = new THREE.CylinderGeometry(tireR * 0.62, tireR * 0.62, tireW * 0.88, 20);
-    cavity.rotateZ(Math.PI / 2);
-    tiltGroup.add(new THREE.Mesh(cavity, darkMat));
-    disposables.push(cavity);
-
-    const rotor = new THREE.CylinderGeometry(tireR * 0.50, tireR * 0.50, 0.035, 16);
-    rotor.rotateZ(Math.PI / 2);
-    rotor.translate(outSign * tireW * 0.22, 0, 0);
-    tiltGroup.add(new THREE.Mesh(rotor, rotorMat));
-    disposables.push(rotor);
-
-    const caliper = new THREE.BoxGeometry(0.055, tireR * 0.36, tireR * 0.22);
-    caliper.translate(outSign * tireW * 0.25, tireR * 0.15, -tireR * 0.28);
-    tiltGroup.add(new THREE.Mesh(caliper, caliperMat));
-    disposables.push(caliper);
-
-    // Полірована глибока хром-полка + трафаретний напис TOYO PROXES на боковині гуми!
-    const dishLip = new THREE.TorusGeometry(tireR * 0.66, 0.030, 10, 24);
-    dishLip.rotateY(Math.PI / 2);
-    dishLip.translate(outSign * tireW * 0.44, 0, 0);
-    tiltGroup.add(new THREE.Mesh(dishLip, chromeLipMat));
-    disposables.push(dishLip);
-
-    const swRing = new THREE.RingGeometry(tireR * 0.69, tireR * 0.96, 24);
-    swRing.rotateY(outSign > 0 ? Math.PI / 2 : -Math.PI / 2);
-    swRing.translate(outSign * (tireW * 0.49), 0, 0);
-    tiltGroup.add(new THREE.Mesh(swRing, sidewallMat));
-    disposables.push(swRing);
-
-    // Увігнуті спиці диска (6 спиць Volk TE37 / 8 спиць Watanabe / 5 спиць Muscle)
-    const spokeGeos: THREE.BufferGeometry[] = [];
-    const hub = new THREE.CylinderGeometry(tireR * 0.17, tireR * 0.17, 0.05, 12);
-    hub.rotateZ(Math.PI / 2);
-    hub.translate(outSign * tireW * 0.36, 0, 0);
-    spokeGeos.push(hub);
-
-    const nSpokes = spec.id === 'ae86' ? 8 : spec.id === 'charger' ? 5 : 6;
-    for (let sp = 0; sp < nSpokes; sp++) {
-      const a = (sp / nSpokes) * Math.PI * 2;
-      const spoke = new THREE.BoxGeometry(0.032, tireR * 0.58, spec.id === 'ae86' ? 0.038 : 0.056);
-      spoke.rotateZ(outSign * -0.14); // красива увігнутість спиць всередину маточини (concave face)!
-      spoke.rotateX(a);
-      spoke.translate(outSign * tireW * 0.39, Math.cos(a) * tireR * 0.28, Math.sin(a) * tireR * 0.28);
-      spokeGeos.push(spoke);
-    }
-    const mergedSpokes = mergeGeometries(spokeGeos);
-    for (const sg of spokeGeos) sg.dispose();
-    tiltGroup.add(new THREE.Mesh(mergedSpokes, rimSpokeMat));
-    disposables.push(mergedSpokes);
-
-    wg.position.set(wx, tireR, wz);
-  };
-
-  const trackHalfX = W * 0.43 + wideBonus * 0.34;
-  buildTunerWheel(wheelFL, -trackHalfX, fAxleZ, false);
-  buildTunerWheel(wheelFR, trackHalfX, fAxleZ, true);
-  buildTunerWheel(wheelRL, -trackHalfX, rAxleZ, false);
-  buildTunerWheel(wheelRR, trackHalfX, rAxleZ, true);
+  wheelFL.position.set(-trackX, wheelR, frontZ);
+  wheelFR.position.set(trackX, wheelR, frontZ);
+  wheelRL.position.set(-trackX, wheelR, rearZ);
+  wheelRR.position.set(trackX, wheelR, rearZ);
 
   return {
     bodyMeshes,
@@ -1060,197 +291,943 @@ function buildCurvedLoftedCar(tuning: TuningConfig, styleId: ArtStyleId): BuiltS
     wheelRL,
     wheelRR,
     tailLightMat,
-    disposables,
     rideBaseY,
+    disposables,
   };
 }
 
-
-/* ============================================================================
- * ГУАШЕВИЙ ІЛЮСТРАТИВНИЙ АТЛАС КУЗОВА ТА СКЛА (ВАРІАНТ 1 — М'ЯКИЙ МАЛЬОВАНИЙ СТИЛЬ)
- * ============================================================================ */
-
-function buildPainterlyCarAtlas(
+function buildModelStations(
   spec: CarSpec,
-  bodyCol: THREE.Color,
-  accentCol: THREE.Color,
-  livery: LiveryId,
-  tuning: TuningConfig
-): THREE.CanvasTexture {
-  const S = 512;
-  const c = document.createElement('canvas');
-  c.width = S;
-  c.height = S;
-  const ctx = c.getContext('2d')!;
+  W: number,
+  L: number,
+  rideY: number,
+  frontZ: number,
+  rearZ: number,
+  wheelR: number,
+  aeroStage: number
+): StationProfile[] {
+  const count = 38;
+  const halfL = L * 0.5;
+  const baseHalfW = W * 0.5;
+  const H = spec.chassisHeight;
+  const out: StationProfile[] = [];
 
-  const mainCss = `#${bodyCol.getHexString()}`;
-  const seamCss = `#${bodyCol.clone().multiplyScalar(0.42).getHexString()}`;
-  const warmHighCss = `#${bodyCol.clone().multiplyScalar(1.16).getHexString()}`;
-  const coolShadeCss = `#${bodyCol.clone().multiplyScalar(0.76).getHexString()}`;
-  const accCss = `#${accentCol.getHexString()}`;
+  for (let i = 0; i <= count; i++) {
+    const u = i / count; // 0 = самий перед, 1 = самий зад
+    const z = -halfL + u * L;
 
-  ctx.fillStyle = mainCss;
-  ctx.fillRect(0, 0, S, S);
+    // Плавне звуження кузова в плані до носа й корми (plan-view taper)
+    let planScale = 1.0;
+    if (u < 0.16) {
+      const t = u / 0.16;
+      const minFront = spec.id === 'charger' || spec.id === 'r34' ? 0.87 : 0.78;
+      planScale = minFront + (1 - minFront) * Math.sin(t * Math.PI * 0.5);
+    } else if (u > 0.86) {
+      const t = (u - 0.86) / 0.14;
+      const minRear = spec.id === 'charger' || spec.id === 'r34' ? 0.90 : 0.84;
+      planScale = 1.0 - (1 - minRear) * (t * t);
+    }
 
-  // --- 1. ЛІВА ПОЛОВИНА (0..256): КАПОТ, ДАХ, БАГАЖНИК ---
-  const topGrad = ctx.createLinearGradient(0, 0, 256, 0);
-  topGrad.addColorStop(0.0, coolShadeCss);
-  topGrad.addColorStop(0.22, warmHighCss);
-  topGrad.addColorStop(0.50, mainCss);
-  topGrad.addColorStop(0.78, warmHighCss);
-  topGrad.addColorStop(1.0, coolShadeCss);
-  ctx.fillStyle = topGrad;
-  ctx.fillRect(0, 0, 256, S);
+    // М'язисті розширення колісних арок (fender blisters / coke-bottle hip)
+    const dFront = Math.abs(z - frontZ) / (wheelR * 1.48);
+    const dRear = Math.abs(z - rearZ) / (wheelR * 1.54);
+    const archFlareStrength = (spec.id === 's15' || spec.id === 'r34' ? 0.055 : 0.042) + aeroStage * 0.014;
+    let blister = 0;
+    if (dFront < 1.0) blister = Math.max(blister, Math.cos(dFront * Math.PI * 0.5) * archFlareStrength);
+    if (dRear < 1.0) blister = Math.max(blister, Math.cos(dRear * Math.PI * 0.5) * archFlareStrength * 1.12);
 
-  // Легкі поздовжні гуашеві мазки пензля (без різкого зерна!)
-  for (let b = 0; b < 24; b++) {
-    const bx = 10 + ((b * 29) % 236);
-    const by = (b * 41) % (S - 90);
-    ctx.fillStyle = b % 2 === 0 ? 'rgba(255,250,240,0.045)' : 'rgba(20,28,45,0.045)';
-    ctx.beginPath();
-    ctx.roundRect(bx, by, 14, 95, 7);
-    ctx.fill();
+    // Виріз нижньої кромки порога під колісні арки!
+    let wheelWellCutY = 0;
+    const wCutF = Math.abs(z - frontZ) / (wheelR * 1.12);
+    const wCutR = Math.abs(z - rearZ) / (wheelR * 1.12);
+    if (wCutF < 1.0) wheelWellCutY = Math.sqrt(1 - wCutF * wCutF) * wheelR * 0.72;
+    if (wCutR < 1.0) wheelWellCutY = Math.max(wheelWellCutY, Math.sqrt(1 - wCutR * wCutR) * wheelR * 0.72);
+
+    // Реалістична автомобільна висота крила над колесом (~0.64 м), щоб колеса НІКОЛИ не пробивали верх крила!
+    const beltlineH = H + 0.12;
+    let noseDrop = 0;
+    if (u < 0.26) {
+      const nt = 1.0 - u / 0.26;
+      if (spec.id === 'ae86') noseDrop = Math.pow(nt, 1.6) * 0.14;
+      else if (spec.id === 's15') noseDrop = Math.pow(nt, 1.7) * 0.13;
+      else if (spec.id === 'supra') noseDrop = Math.pow(nt, 1.8) * 0.12;
+      else if (spec.id === 'r34') noseDrop = Math.pow(nt, 2.2) * 0.08;
+      else noseDrop = Math.pow(nt, 2.5) * 0.05;
+    }
+
+    let hipKick = 0;
+    if (u > 0.58 && (spec.id === 'charger' || spec.id === 'supra')) {
+      hipKick = Math.sin(((u - 0.58) / 0.42) * Math.PI) * 0.045;
+    }
+
+    const lipDrop = aeroStage >= 1 && (u < 0.12 || u > 0.88 || (u > 0.28 && u < 0.72)) ? 0.025 : 0;
+    const yBottom = Math.max(0.05, rideY - lipDrop + wheelWellCutY);
+    const yDeck = rideY + beltlineH - noseDrop + hipKick;
+    const yShoulder = yDeck - 0.10;
+    const yHoodCenter = yDeck + (spec.id === 'supra' ? 0.032 : 0.022);
+
+    const halfWShoulder = baseHalfW * planScale + blister;
+    const halfWBottom = halfWShoulder * 0.93;
+    const halfWDeck = halfWShoulder * 0.88;
+
+    out.push({
+      z,
+      uLong: u,
+      halfWBottom,
+      halfWShoulder,
+      halfWDeck,
+      yBottom,
+      yShoulder,
+      yDeck,
+      yHoodCenter,
+    });
+  }
+  return out;
+}
+
+function buildSplitBodyPanels(
+  stations: StationProfile[],
+  spec: CarSpec,
+  _W: number,
+  L: number,
+  _rideY: number,
+  zNoseSeam: number,
+  zCowl: number,
+  _zRoofFront: number,
+  _zRoofRear: number,
+  zRearGlassEnd: number
+): {
+  sideGeo: THREE.BufferGeometry;
+  hoodGeo: THREE.BufferGeometry;
+  deckGeo: THREE.BufferGeometry;
+  hullOutlineGeo: THREE.BufferGeometry;
+} {
+  const sideTris: number[] = [];
+  const sideUvs: number[] = [];
+
+  const hoodTris: number[] = [];
+  const hoodUvs: number[] = [];
+
+  const deckTris: number[] = [];
+  const deckUvs: number[] = [];
+
+  const pushQuad = (
+    posArr: number[],
+    uvArr: number[],
+    ax: number, ay: number, az: number, au: number, av: number,
+    bx: number, by: number, bz: number, bu: number, bv: number,
+    cx: number, cy: number, cz: number, cu: number, cv: number,
+    dx: number, dy: number, dz: number, du: number, dv: number
+  ) => {
+    posArr.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+    uvArr.push(au, av, bu, bv, cu, cv);
+    posArr.push(ax, ay, az, cx, cy, cz, dx, dy, dz);
+    uvArr.push(au, av, cu, cv, du, dv);
+  };
+
+  for (let i = 0; i < stations.length - 1; i++) {
+    const s0 = stations[i];
+    const s1 = stations[i + 1];
+
+    // 1. ПРАВА БОКОВИНА (+X) — нижня площина (Bottom -> Shoulder) та верхній скіс крила (Shoulder -> Deck)
+    // Розділені квади після computeVertexNormals на окремих смугах або non-indexed дають ЧІТКЕ штамповане ребро!
+    pushQuad(
+      sideTris, sideUvs,
+      s0.halfWBottom, s0.yBottom, s0.z, s0.uLong, 0.04,
+      s0.halfWShoulder, s0.yShoulder, s0.z, s0.uLong, 0.62,
+      s1.halfWShoulder, s1.yShoulder, s1.z, s1.uLong, 0.62,
+      s1.halfWBottom, s1.yBottom, s1.z, s1.uLong, 0.04
+    );
+    pushQuad(
+      sideTris, sideUvs,
+      s0.halfWShoulder, s0.yShoulder, s0.z, s0.uLong, 0.64,
+      s0.halfWDeck, s0.yDeck, s0.z, s0.uLong, 0.96,
+      s1.halfWDeck, s1.yDeck, s1.z, s1.uLong, 0.96,
+      s1.halfWShoulder, s1.yShoulder, s1.z, s1.uLong, 0.64
+    );
+
+    // 2. ЛІВА БОКОВИНА (-X)
+    pushQuad(
+      sideTris, sideUvs,
+      -s1.halfWBottom, s1.yBottom, s1.z, s1.uLong, 0.04,
+      -s1.halfWShoulder, s1.yShoulder, s1.z, s1.uLong, 0.62,
+      -s0.halfWShoulder, s0.yShoulder, s0.z, s0.uLong, 0.62,
+      -s0.halfWBottom, s0.yBottom, s0.z, s0.uLong, 0.04
+    );
+    pushQuad(
+      sideTris, sideUvs,
+      -s1.halfWShoulder, s1.yShoulder, s1.z, s1.uLong, 0.64,
+      -s1.halfWDeck, s1.yDeck, s1.z, s1.uLong, 0.96,
+      -s0.halfWDeck, s0.yDeck, s0.z, s0.uLong, 0.96,
+      -s0.halfWShoulder, s0.yShoulder, s0.z, s0.uLong, 0.64
+    );
+
+    // 3. ВЕРХНІ ГОРИЗОНТАЛЬНІ ПАНЕЛІ: КАПОТ (між носом і жабо zCowl) ТА БАГАЖНИК / НОСОВА КРОМКА!
+    const zMid = (s0.z + s1.z) * 0.5;
+    const isHoodZone = zMid >= zNoseSeam && zMid <= zCowl;
+    const targetPos = isHoodZone ? hoodTris : deckTris;
+    const targetUv = isHoodZone ? hoodUvs : deckUvs;
+
+    const v0 = isHoodZone
+      ? Math.max(0, Math.min(1, (s0.z - zNoseSeam) / Math.max(0.2, zCowl - zNoseSeam)))
+      : s0.uLong;
+    const v1 = isHoodZone
+      ? Math.max(0, Math.min(1, (s1.z - zNoseSeam) / Math.max(0.2, zCowl - zNoseSeam)))
+      : s1.uLong;
+
+    // Не перекриваємо зону під склом тільки там, де немає потреби, але лишаємо суцільну полицю під кабіною для герметичності!
+    void zRearGlassEnd;
+    void L;
+    void spec;
+
+    // Ліва половина капота/деки (-halfWDeck -> 0)
+    pushQuad(
+      targetPos, targetUv,
+      -s0.halfWDeck, s0.yDeck, s0.z, 0.0, v0,
+      -s1.halfWDeck, s1.yDeck, s1.z, 0.0, v1,
+      0, s1.yHoodCenter, s1.z, 0.5, v1,
+      0, s0.yHoodCenter, s0.z, 0.5, v0
+    );
+    // Права половина капота/деки (0 -> +halfWDeck)
+    pushQuad(
+      targetPos, targetUv,
+      0, s0.yHoodCenter, s0.z, 0.5, v0,
+      0, s1.yHoodCenter, s1.z, 0.5, v1,
+      s1.halfWDeck, s1.yDeck, s1.z, 1.0, v1,
+      s0.halfWDeck, s0.yDeck, s0.z, 1.0, v0
+    );
   }
 
-  // Стильний графітово-сланцевий капот (як на S15 та AE86 у референс-кадрі №1!)
-  if (livery === 'carbon_hood' || livery === 'tokyo_tear' || spec.id === 'ae86') {
-    const hoodGrad = ctx.createLinearGradient(36, 12, 220, 164);
-    hoodGrad.addColorStop(0, '#272f40');
-    hoodGrad.addColorStop(0.5, '#333d52');
-    hoodGrad.addColorStop(1, '#222938');
-    ctx.fillStyle = hoodGrad;
-    ctx.beginPath();
-    ctx.roundRect(36, 12, 184, 152, 8);
-    ctx.fill();
+  // Передня панель бампера (закриває ніс спереду на stations[0])
+  const sf = stations[0];
+  pushQuad(
+    sideTris, sideUvs,
+    sf.halfWBottom, sf.yBottom, sf.z, 0.02, 0.05,
+    -sf.halfWBottom, sf.yBottom, sf.z, 0.02, 0.05,
+    -sf.halfWDeck, sf.yDeck, sf.z, 0.02, 0.90,
+    sf.halfWDeck, sf.yDeck, sf.z, 0.02, 0.90
+  );
+
+  // Задня панель корми (закриває корму на stations[last])
+  const sr = stations[stations.length - 1];
+  pushQuad(
+    sideTris, sideUvs,
+    -sr.halfWBottom, sr.yBottom, sr.z, 0.98, 0.05,
+    sr.halfWBottom, sr.yBottom, sr.z, 0.98, 0.05,
+    sr.halfWDeck, sr.yDeck, sr.z, 0.98, 0.90,
+    -sr.halfWDeck, sr.yDeck, sr.z, 0.98, 0.90
+  );
+
+  const makePanelGeo = (pos: number[], uv: number[]): THREE.BufferGeometry => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.computeVertexNormals();
+    return g;
+  };
+
+  const sideGeo = makePanelGeo(sideTris, sideUvs);
+  const hoodGeo = makePanelGeo(hoodTris, hoodUvs);
+  const deckGeo = makePanelGeo(deckTris, deckUvs);
+
+  // Зовнішній тонкий інк-силует кузова (BackSide роздутий на 1.6 см)
+  const hullClone = mergeSafe([sideGeo.clone(), hoodGeo.clone(), deckGeo.clone()])!;
+  const hPos = hullClone.getAttribute('position');
+  const hNorm = hullClone.getAttribute('normal');
+  for (let k = 0; k < hPos.count; k++) {
+    hPos.setXYZ(
+      k,
+      hPos.getX(k) + hNorm.getX(k) * 0.017,
+      hPos.getY(k) + hNorm.getY(k) * 0.017,
+      hPos.getZ(k) + hNorm.getZ(k) * 0.017
+    );
   }
 
-  if (livery === 'twin_stripes') {
-    ctx.fillStyle = accCss;
-    ctx.fillRect(94, 8, 24, S - 16);
-    ctx.fillRect(138, 8, 24, S - 16);
+  return { sideGeo, hoodGeo, deckGeo, hullOutlineGeo: hullClone };
+}
+
+function buildCabinGreenhouse(
+  spec: CarSpec,
+  W: number,
+  rideY: number,
+  zCowl: number,
+  zRoofFront: number,
+  zRoofRear: number,
+  zRearGlassEnd: number
+): {
+  pillarsGeo: THREE.BufferGeometry;
+  glassPanelGeo: THREE.BufferGeometry;
+  trimWindowGeo: THREE.BufferGeometry;
+} {
+  const ySill = rideY + spec.chassisHeight + 0.125;
+  const cabinH = spec.id === 'charger' ? 0.37 : spec.id === 'ae86' || spec.id === 'r34' ? 0.40 : 0.36;
+  const yRoof = ySill + cabinH;
+
+  const sillHalfW = W * 0.425;
+  const roofHalfW = W * 0.345; // фірмовий завал бокових вікон всередину (tumblehome)!
+
+  const roofParts: THREE.BufferGeometry[] = [];
+  const glassTris: number[] = [];
+  const glassUvs: number[] = [];
+  const trimParts: THREE.BufferGeometry[] = [];
+
+  const pushQuad = (
+    posArr: number[],
+    uvArr: number[],
+    ax: number, ay: number, az: number, au: number, av: number,
+    bx: number, by: number, bz: number, bu: number, bv: number,
+    cx: number, cy: number, cz: number, cu: number, cv: number,
+    dx: number, dy: number, dz: number, du: number, dv: number
+  ) => {
+    posArr.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+    uvArr.push(au, av, bu, bv, cu, cv);
+    posArr.push(ax, ay, az, cx, cy, cz, dx, dy, dz);
+    uvArr.push(au, av, cu, cv, du, dv);
+  };
+
+  // Дах із легкою опуклістю
+  const roofLen = zRoofRear - zRoofFront;
+  const roofPanel = new THREE.BoxGeometry(roofHalfW * 2 + 0.04, 0.045, roofLen + 0.06);
+  roofPanel.translate(0, yRoof, (zRoofFront + zRoofRear) * 0.5);
+  roofParts.push(roofPanel);
+
+  // Акуратні нахилені стійки А та С (побудовані за точними векторами між основою та дахом!)
+  for (const side of [-1, 1]) {
+    roofParts.push(
+      buildStrutBetween(
+        side * sillHalfW, ySill, zCowl,
+        side * roofHalfW, yRoof, zRoofFront,
+        0.065, 0.065
+      )
+    );
+    roofParts.push(
+      buildStrutBetween(
+        side * roofHalfW, yRoof, zRoofRear,
+        side * sillHalfW * 0.96, ySill, zRearGlassEnd,
+        0.11, 0.075
+      )
+    );
+    // Тонка чорна середня стійка B
+    const zMidB = zRoofFront * 0.42 + zRoofRear * 0.58;
+    trimParts.push(
+      buildStrutBetween(
+        side * (sillHalfW - 0.01), ySill, zMidB + 0.06,
+        side * (roofHalfW - 0.01), yRoof, zMidB,
+        0.045, 0.035
+      )
+    );
   }
 
-  // Акуратні мальовані лінії зазорів капота та багажника
-  ctx.strokeStyle = seamCss;
-  ctx.lineWidth = 2.4;
-  ctx.beginPath();
-  ctx.roundRect(36, 14, 184, 148, 8);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.roundRect(46, 404, 164, 86, 6);
-  ctx.stroke();
+  // ГУАШЕВІ ВІКНА (втоплені на 1.5 см усередину рамок стійок!)
+  const inS = 0.016;
+  // Лобове скло (дивиться вперед-вгору)
+  pushQuad(
+    glassTris, glassUvs,
+    sillHalfW - inS, ySill, zCowl + inS, 0, 0,
+    -(sillHalfW - inS), ySill, zCowl + inS, 1, 0,
+    -(roofHalfW - inS), yRoof - 0.01, zRoofFront + inS, 1, 1,
+    roofHalfW - inS, yRoof - 0.01, zRoofFront + inS, 0, 1
+  );
 
-  if (tuning.engineLevel >= 2 && spec.id !== 'charger') {
-    ctx.fillStyle = '#1b2230';
-    for (let r = 0; r < 3; r++) {
-      ctx.beginPath();
-      ctx.roundRect(62, 58 + r * 16, 38, 6, 3);
-      ctx.roundRect(156, 58 + r * 16, 38, 6, 3);
-      ctx.fill();
+  // Заднє скло (фастбек / ліфтбек)
+  pushQuad(
+    glassTris, glassUvs,
+    -(sillHalfW * 0.95 - inS), ySill, zRearGlassEnd - inS, 0, 0,
+    sillHalfW * 0.95 - inS, ySill, zRearGlassEnd - inS, 1, 0,
+    roofHalfW - inS, yRoof - 0.01, zRoofRear - inS, 1, 1,
+    -(roofHalfW - inS), yRoof - 0.01, zRoofRear - inS, 0, 1
+  );
+
+  // Праве бокове скло (+X)
+  pushQuad(
+    glassTris, glassUvs,
+    sillHalfW - inS, ySill, zCowl + 0.04, 0, 0,
+    roofHalfW - inS, yRoof - 0.015, zRoofFront + 0.03, 0, 1,
+    roofHalfW - inS, yRoof - 0.015, zRoofRear - 0.03, 1, 1,
+    sillHalfW * 0.96 - inS, ySill, zRearGlassEnd - 0.04, 1, 0
+  );
+
+  // Ліве бокове скло (-X)
+  pushQuad(
+    glassTris, glassUvs,
+    -(sillHalfW * 0.96 - inS), ySill, zRearGlassEnd - 0.04, 0, 0,
+    -(roofHalfW - inS), yRoof - 0.015, zRoofRear - 0.03, 0, 1,
+    -(roofHalfW - inS), yRoof - 0.015, zRoofFront + 0.03, 1, 1,
+    -(sillHalfW - inS), ySill, zCowl + 0.04, 1, 0
+  );
+
+  // Нижня чорна планка жабо двірників перед лобовим склом
+  const cowlStrip = new THREE.BoxGeometry(sillHalfW * 1.94, 0.03, 0.09);
+  cowlStrip.translate(0, ySill + 0.01, zCowl);
+  trimParts.push(cowlStrip);
+
+  const glassPanelGeo = new THREE.BufferGeometry();
+  glassPanelGeo.setAttribute('position', new THREE.Float32BufferAttribute(glassTris, 3));
+  glassPanelGeo.setAttribute('uv', new THREE.Float32BufferAttribute(glassUvs, 2));
+  glassPanelGeo.computeVertexNormals();
+
+  return {
+    pillarsGeo: mergeSafe(roofParts)!,
+    glassPanelGeo,
+    trimWindowGeo: mergeSafe(trimParts)!,
+  };
+}
+
+function buildStrutBetween(
+  x0: number, y0: number, z0: number,
+  x1: number, y1: number, z1: number,
+  widthZ: number, thickX: number
+): THREE.BufferGeometry {
+  const p0 = new THREE.Vector3(x0, y0, z0);
+  const p1 = new THREE.Vector3(x1, y1, z1);
+  const len = p0.distanceTo(p1);
+  const mid = p0.clone().add(p1).multiplyScalar(0.5);
+  const dir = p1.clone().sub(p0).normalize();
+
+  const geo = new THREE.BoxGeometry(thickX, len, widthZ);
+  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+  const m = new THREE.Matrix4().compose(mid, q, new THREE.Vector3(1, 1, 1));
+  geo.applyMatrix4(m);
+  return geo;
+}
+
+function appendSignatureModelDetails(
+  spec: CarSpec,
+  W: number,
+  L: number,
+  rideY: number,
+  tuning: TuningConfig,
+  zCowl: number,
+  zRearGlassEnd: number,
+  trimParts: THREE.BufferGeometry[],
+  chromeParts: THREE.BufferGeometry[],
+  headParts: THREE.BufferGeometry[],
+  amberParts: THREE.BufferGeometry[],
+  tailParts: THREE.BufferGeometry[],
+  redMetalParts: THREE.BufferGeometry[]
+): void {
+  const halfL = L * 0.5;
+  const H = spec.chassisHeight;
+  const beltH = H + 0.12;
+  const frontNoseY = rideY + beltH * 0.58;
+  const rearTailY = rideY + beltH * 0.72;
+
+  // Бокові аеро-дзеркала заднього виду на рівні основи стійок А
+  for (const side of [-1, 1]) {
+    const mir = new THREE.BoxGeometry(0.16, 0.075, 0.13);
+    mir.translate(side * (W * 0.44), rideY + beltH + 0.04, zCowl + 0.16);
+    trimParts.push(mir);
+  }
+
+  // Сплітер переднього бампера та задній дифузор
+  if (tuning.aeroStage >= 1) {
+    const fLip = new THREE.BoxGeometry(W * 0.84, 0.042, 0.22);
+    fLip.translate(0, rideY - 0.01, -halfL + 0.06);
+    trimParts.push(fLip);
+
+    const rDiff = new THREE.BoxGeometry(W * 0.78, 0.09, 0.16);
+    rDiff.translate(0, rideY + 0.04, halfL - 0.03);
+    trimParts.push(rDiff);
+  }
+
+  // Темна паща повітрозабірника в бампері + втоплений алюмінієвий інтеркулер FMIC з решіткою
+  if (spec.id !== 'charger' && (tuning.engineLevel >= 2 || spec.id === 'r34' || spec.id === 'supra' || spec.id === 's15')) {
+    const mouth = new THREE.BoxGeometry(W * 0.48, 0.17, 0.09);
+    mouth.translate(0, rideY + 0.14, -halfL + 0.015);
+    trimParts.push(mouth);
+
+    const fmic = new THREE.BoxGeometry(W * 0.34, 0.11, 0.04);
+    fmic.translate(0, rideY + 0.14, -halfL - 0.018);
+    chromeParts.push(fmic);
+
+    // Тонка темна перемичка у пащі бампера поверх FMIC, щоб він читався як радіатор у ніші, а не біла табличка!
+    const slat = new THREE.BoxGeometry(W * 0.36, 0.022, 0.05);
+    slat.translate(0, rideY + 0.14, -halfL - 0.022);
+    trimParts.push(slat);
+  }
+
+  // ІНДИВІДУАЛЬНЕ «ОБЛИЧЧЯ», КОРМА ТА ЕКСКЛЮЗИВНІ ДЕТАЛІ КОЖНОЇ МОДЕЛІ:
+  if (spec.id === 'charger') {
+    // DOM'S 1970 CHARGER R/T: широка хромована рамка решітки + глибока чорна паща + компресор BDS V8 з 3 червоними заслінками!
+    const chromeSurround = new THREE.BoxGeometry(W * 0.88, 0.25, 0.10);
+    chromeSurround.translate(0, frontNoseY, -halfL - 0.01);
+    chromeParts.push(chromeSurround);
+
+    const blackCavity = new THREE.BoxGeometry(W * 0.80, 0.18, 0.08);
+    blackCavity.translate(0, frontNoseY, -halfL - 0.03);
+    trimParts.push(blackCavity);
+
+    // Приховані теплі подвійні фари всередині решітки Charger
+    for (const sx of [-1, 1]) {
+      const hl = new THREE.CylinderGeometry(0.072, 0.072, 0.04, 10);
+      hl.rotateX(Math.PI * 0.5);
+      hl.translate(sx * W * 0.31, frontNoseY, -halfL - 0.055);
+      headParts.push(hl);
+    }
+
+    // Полірований механічний нагнітач Blower на капоті (зі справжніми ЧЕРВОНИМИ металевими дроселями!)
+    const blowerBase = new THREE.BoxGeometry(0.42, 0.13, 0.52);
+    blowerBase.translate(0, rideY + beltH + 0.05, zCowl - 0.56);
+    trimParts.push(blowerBase);
+
+    const blowerBody = new THREE.BoxGeometry(0.35, 0.15, 0.46);
+    blowerBody.translate(0, rideY + beltH + 0.16, zCowl - 0.56);
+    chromeParts.push(blowerBody);
+
+    const scoop = new THREE.BoxGeometry(0.37, 0.12, 0.40);
+    scoop.translate(0, rideY + beltH + 0.27, zCowl - 0.58);
+    chromeParts.push(scoop);
+
+    for (const bx of [-0.11, 0, 0.11]) {
+      const flap = new THREE.CylinderGeometry(0.040, 0.040, 0.03, 10);
+      flap.rotateX(Math.PI * 0.5);
+      flap.translate(bx, rideY + beltH + 0.27, zCowl - 0.79);
+      redMetalParts.push(flap);
+    }
+
+    // Широка горизонтальна червона панель стопів Charger '70 у хромованій оправі
+    const rearChrome = new THREE.BoxGeometry(W * 0.88, 0.19, 0.08);
+    rearChrome.translate(0, rearTailY, halfL + 0.01);
+    chromeParts.push(rearChrome);
+
+    const rearBar = new THREE.BoxGeometry(W * 0.78, 0.11, 0.06);
+    rearBar.translate(0, rearTailY, halfL + 0.03);
+    tailParts.push(rearBar);
+  } else if (spec.id === 'ae86') {
+    // TRUENO AE86: чорний Panda-бампер, помаранчеві габарити й відкриті фари Trueno!
+    const fBump = new THREE.BoxGeometry(W * 0.88, 0.16, 0.14);
+    fBump.translate(0, rideY + 0.20, -halfL - 0.01);
+    trimParts.push(fBump);
+
+    for (const sx of [-1, 1]) {
+      const popupHousing = new THREE.BoxGeometry(0.27, 0.11, 0.20);
+      popupHousing.rotateX(0.12);
+      popupHousing.translate(sx * W * 0.28, rideY + beltH - 0.08, -halfL + 0.14);
+      trimParts.push(popupHousing);
+
+      const lens = new THREE.BoxGeometry(0.23, 0.075, 0.03);
+      lens.translate(sx * W * 0.28, rideY + beltH - 0.08, -halfL + 0.035);
+      headParts.push(lens);
+
+      const turn = new THREE.BoxGeometry(0.22, 0.05, 0.04);
+      turn.translate(sx * W * 0.30, rideY + 0.22, -halfL - 0.068);
+      amberParts.push(turn);
+    }
+
+    // Горизонтальні трисекційні ліхтарі AE86 з чорною планкою TRUENO посередині
+    const rearTrim = new THREE.BoxGeometry(W * 0.84, 0.15, 0.05);
+    rearTrim.translate(0, rearTailY, halfL + 0.01);
+    trimParts.push(rearTrim);
+
+    for (const sx of [-1, 1]) {
+      const tl = new THREE.BoxGeometry(0.32, 0.11, 0.04);
+      tl.translate(sx * W * 0.27, rearTailY, halfL + 0.025);
+      tailParts.push(tl);
+    }
+  } else if (spec.id === 'r34') {
+    // SKYLINE GT-R R34: висока «хижа» решітка BNR34, скісні ксенонові фари та 4 культові круглі кільця стопів!
+    const grilleSlot = new THREE.BoxGeometry(W * 0.44, 0.08, 0.06);
+    grilleSlot.translate(0, frontNoseY + 0.05, -halfL + 0.01);
+    trimParts.push(grilleSlot);
+
+    for (const sx of [-1, 1]) {
+      const bezel = new THREE.BoxGeometry(0.34, 0.10, 0.12);
+      bezel.rotateY(sx * -0.18);
+      bezel.translate(sx * W * 0.30, frontNoseY + 0.04, -halfL + 0.04);
+      trimParts.push(bezel);
+
+      const xeno = new THREE.BoxGeometry(0.28, 0.07, 0.04);
+      xeno.rotateY(sx * -0.18);
+      xeno.translate(sx * W * 0.30, frontNoseY + 0.04, -halfL - 0.01);
+      headParts.push(xeno);
+
+      // Культові парні круглі стопи GT-R (зовнішній більший + внутрішній менший!)
+      const bigRing = new THREE.CylinderGeometry(0.085, 0.085, 0.05, 12);
+      bigRing.rotateX(Math.PI * 0.5);
+      bigRing.translate(sx * W * 0.33, rearTailY, halfL + 0.015);
+      tailParts.push(bigRing);
+
+      const smallRing = new THREE.CylinderGeometry(0.062, 0.062, 0.05, 12);
+      smallRing.rotateX(Math.PI * 0.5);
+      smallRing.translate(sx * W * 0.20, rearTailY, halfL + 0.015);
+      tailParts.push(smallRing);
+    }
+  } else if (spec.id === 'supra') {
+    // SUPRA MK4 JZA80: урівень врізані потрійні лінзи під склом, фірмове дугоподібне антикрило та 4-лінзові стопи!
+    for (const sx of [-1, 1]) {
+      const pod = new THREE.BoxGeometry(0.32, 0.08, 0.16);
+      pod.rotateX(0.22);
+      pod.rotateY(sx * -0.22);
+      pod.translate(sx * W * 0.29, frontNoseY + 0.01, -halfL + 0.09);
+      trimParts.push(pod);
+
+      const glow = new THREE.BoxGeometry(0.26, 0.055, 0.04);
+      glow.rotateY(sx * -0.22);
+      glow.translate(sx * W * 0.29, frontNoseY + 0.01, -halfL + 0.012);
+      headParts.push(glow);
+
+      const rearPod = new THREE.BoxGeometry(0.34, 0.11, 0.05);
+      rearPod.translate(sx * W * 0.28, rearTailY, halfL + 0.01);
+      trimParts.push(rearPod);
+
+      for (const ox of [-0.08, 0.08]) {
+        const dot = new THREE.CylinderGeometry(0.042, 0.042, 0.04, 10);
+        dot.rotateX(Math.PI * 0.5);
+        dot.translate(sx * W * 0.28 + ox, rearTailY, halfL + 0.025);
+        tailParts.push(dot);
+      }
+    }
+  } else {
+    // SILVIA S15 SPEC-R: гострі розкосі прожекторні фари врівень зі скосом крил та грановані стопи!
+    for (const sx of [-1, 1]) {
+      const bezel = new THREE.BoxGeometry(0.34, 0.08, 0.15);
+      bezel.rotateX(0.22);
+      bezel.rotateY(sx * -0.24);
+      bezel.translate(sx * W * 0.30, frontNoseY, -halfL + 0.08);
+      trimParts.push(bezel);
+
+      const lens = new THREE.BoxGeometry(0.28, 0.055, 0.04);
+      lens.rotateY(sx * -0.24);
+      lens.translate(sx * W * 0.30, frontNoseY, -halfL + 0.005);
+      headParts.push(lens);
+
+      const tl = new THREE.BoxGeometry(0.36, 0.11, 0.05);
+      tl.rotateY(sx * 0.14);
+      tl.translate(sx * W * 0.29, rearTailY, halfL + 0.015);
+      tailParts.push(tl);
     }
   }
 
-  // --- 2. ПРАВА ПОЛОВИНА (256..512): БІЧНИЙ ПРОФІЛЬ ДВЕРЕЙ І КРИЛ ---
-  const sideGrad = ctx.createLinearGradient(0, S, 0, 0);
-  sideGrad.addColorStop(0.0, coolShadeCss);
-  sideGrad.addColorStop(0.50, mainCss);
-  sideGrad.addColorStop(0.78, warmHighCss);
-  sideGrad.addColorStop(1.0, mainCss);
-  ctx.fillStyle = sideGrad;
-  ctx.fillRect(256, 0, 256, S);
+  // СПОЙЛЕРИ ТА АНТИКРИЛА ЗА РІВНЕМ ТЮНІНГУ ТА МОДЕЛЛЮ!
+  const deckTopY = rideY + beltH + 0.02;
+  const wingZ = halfL - 0.18;
 
-  if (spec.id === 'ae86') {
-    // Фірмова охайна двоколірна чорно-біла розмальовка Panda Trueno (точно як у кадрі №1!)
-    ctx.fillStyle = '#1f2636';
-    ctx.fillRect(256, 318, 256, 194);
-    ctx.fillStyle = mainCss;
-    ctx.fillRect(256, 334, 256, 12);
-  } else if (livery === 'tokyo_tear') {
-    ctx.fillStyle = '#232b3b';
-    ctx.beginPath();
-    ctx.moveTo(276, 456);
-    ctx.quadraticCurveTo(368, 248, 504, 272);
-    ctx.lineTo(504, 480);
-    ctx.closePath();
-    ctx.fill();
+  if (spec.id === 'supra' && tuning.aeroStage >= 1) {
+    // Фірмове високе дугоподібне крило Toyota Supra Mk4!
+    for (const sx of [-1, 1]) {
+      const leg = new THREE.BoxGeometry(0.06, 0.24, 0.18);
+      leg.translate(sx * W * 0.38, deckTopY + 0.11, wingZ);
+      trimParts.push(leg);
+    }
+    const archTop = new THREE.BoxGeometry(W * 0.82, 0.045, 0.22);
+    archTop.translate(0, deckTopY + 0.24, wingZ + 0.02);
+    trimParts.push(archTop);
+  } else if (tuning.aeroStage === 1 || (spec.id === 'charger' && tuning.aeroStage >= 1) || (spec.id === 'ae86' && tuning.aeroStage <= 2)) {
+    // Акуратний Ducktail спойлер на кромці багажника / ляди
+    const duck = new THREE.BoxGeometry(W * 0.80, 0.07, 0.14);
+    duck.rotateX(-0.35);
+    duck.translate(0, deckTopY + 0.03, Math.max(zRearGlassEnd + 0.06, halfL - 0.10));
+    trimParts.push(duck);
+  } else if (tuning.aeroStage >= 2) {
+    // Карбонове GT-антикрило на тонких стійках + бокові шайби (endplates) як на S15 та R34 у референсі!
+    const wingH = tuning.aeroStage === 3 ? 0.25 : 0.19;
+    const wingW = tuning.aeroStage === 3 ? W * 0.94 : W * 0.84;
+    for (const sx of [-1, 1]) {
+      const upright = new THREE.BoxGeometry(0.035, wingH, 0.15);
+      upright.rotateX(-0.18);
+      upright.translate(sx * W * 0.28, deckTopY + wingH * 0.5, wingZ);
+      trimParts.push(upright);
+
+      const endplate = new THREE.BoxGeometry(0.03, 0.13, 0.28);
+      endplate.translate(sx * wingW * 0.5, deckTopY + wingH, wingZ + 0.02);
+      trimParts.push(endplate);
+    }
+    const blade = new THREE.BoxGeometry(wingW, 0.038, 0.24);
+    blade.rotateX(0.10);
+    blade.translate(0, deckTopY + wingH, wingZ + 0.02);
+    trimParts.push(blade);
   }
 
-  ctx.strokeStyle = seamCss;
-  ctx.lineWidth = 2.4;
-  ctx.beginPath();
-  ctx.roundRect(334, 96, 98, 360, 6);
-  ctx.stroke();
-  ctx.fillStyle = '#1d2433';
-  ctx.beginPath();
-  ctx.roundRect(408, 204, 18, 7, 3);
-  ctx.fill();
+  // Хромована коса банка вихлопу HKS (або подвійний вихлоп на Charger / R34 / Supra)
+  const exhR = 0.062;
+  if (spec.id === 'charger' || spec.id === 'r34') {
+    for (const sx of [-1, 1]) {
+      const tip = new THREE.CylinderGeometry(exhR, exhR, 0.24, 10);
+      tip.rotateX(Math.PI * 0.5);
+      tip.translate(sx * W * 0.28, rideY + 0.05, halfL + 0.04);
+      chromeParts.push(tip);
+    }
+  } else {
+    const tip = new THREE.CylinderGeometry(0.072, 0.072, 0.26, 10);
+    tip.rotateX(Math.PI * 0.5);
+    tip.rotateY(0.16);
+    tip.translate(W * 0.27, rideY + 0.05, halfL + 0.05);
+    chromeParts.push(tip);
+  }
+}
 
-  const tex = new THREE.CanvasTexture(c);
+function buildConcaveWheel(
+  radius: number,
+  width: number,
+  rimHex: number,
+  isLeft: boolean,
+  camberRad: number,
+  disposables: { dispose: () => void }[]
+): THREE.Group {
+  const steerPivot = new THREE.Group();
+  const tilt = new THREE.Group();
+  tilt.rotation.z = isLeft ? -camberRad : camberRad;
+  steerPivot.add(tilt);
+
+  const sign = isLeft ? -1 : 1;
+
+  // 1. Гуашева шина з м'яким протектором
+  const tireGeo = new THREE.CylinderGeometry(radius, radius, width, 20);
+  tireGeo.rotateZ(Math.PI * 0.5);
+  const tireMat = createGouacheMaterial({ color: 0x181d28, roughness: 0.85 });
+
+  // 2. Глибокий темний барабан колеса всередині обода (НЕ перекриває спиці спереду!)
+  const lipR = radius * 0.74;
+  const barrelGeo = new THREE.CylinderGeometry(lipR * 0.88, lipR * 0.88, width * 0.82, 16);
+  barrelGeo.rotateZ(Math.PI * 0.5);
+  const barrelMat = createGouacheMaterial({ color: 0x10141f, roughness: 0.90 });
+
+  // 3. Справжнє порожнисте кільце полірованої полиці диска (TorusGeometry — спиці відкриті на 100%!)
+  const lipRingGeo = new THREE.TorusGeometry(lipR * 0.93, radius * 0.056, 8, 20);
+  lipRingGeo.rotateY(Math.PI * 0.5);
+  lipRingGeo.translate(sign * width * 0.44, 0, 0);
+  const lipMat = createGouacheMaterial({ color: 0xcfd9e8, roughness: 0.30, metalness: 0.52 });
+
+  // 4. Червоний гальмівний супорт Brembo за спицями
+  const calGeo = new THREE.BoxGeometry(0.045, lipR * 0.46, lipR * 0.30);
+  calGeo.translate(sign * width * 0.28, lipR * 0.16, -lipR * 0.42);
+  const calMat = createGouacheMaterial({ color: 0xc92a2a, roughness: 0.45 });
+
+  // 5. Увігнута 6-променева зірка спиць Volk TE37 / Watanabe!
+  const spokeParts: THREE.BufferGeometry[] = [];
+  const hub = new THREE.CylinderGeometry(lipR * 0.28, lipR * 0.28, 0.05, 12);
+  hub.rotateZ(Math.PI * 0.5);
+  hub.translate(sign * width * 0.38, 0, 0);
+  spokeParts.push(hub);
+
+  for (let s = 0; s < 6; s++) {
+    const a = (s / 6) * Math.PI * 2;
+    const sp = new THREE.BoxGeometry(0.036, lipR * 0.88, 0.056);
+    sp.rotateZ(sign * -0.10);
+    sp.translate(sign * width * 0.41, lipR * 0.43, 0);
+    sp.rotateX(a);
+    spokeParts.push(sp);
+  }
+  const spokesGeo = mergeSafe(spokeParts)!;
+  const spokesMat = createGouacheMaterial({ color: rimHex, roughness: 0.35, metalness: 0.42 });
+
+  disposables.push(tireGeo, tireMat, barrelGeo, barrelMat, lipRingGeo, lipMat, calGeo, calMat, spokesGeo, spokesMat);
+  tilt.add(
+    new THREE.Mesh(tireGeo, tireMat),
+    new THREE.Mesh(barrelGeo, barrelMat),
+    new THREE.Mesh(calGeo, calMat),
+    new THREE.Mesh(lipRingGeo, lipMat),
+    new THREE.Mesh(spokesGeo, spokesMat)
+  );
+  return steerPivot;
+}
+
+function hexToCss(hex: number): string {
+  return `#${hex.toString(16).padStart(6, '0')}`;
+}
+
+function shiftHex(hex: number, mult: number, addB = 0): string {
+  const c = new THREE.Color(hex);
+  const r = Math.min(255, Math.max(0, Math.round(c.r * 255 * mult)));
+  const g = Math.min(255, Math.max(0, Math.round(c.g * 255 * mult)));
+  const b = Math.min(255, Math.max(0, Math.round(c.b * 255 * mult + addB)));
+  return `rgb(${r},${g},${b})`;
+}
+
+/**
+ * Текстура боковини кузова [512x256] (u = вздовж авто 0..1, v = від порога до плеча 0..1):
+ * Чисті гуашеві переходи тону, чорний низ Panda AE86, діагональна графіка VeilSide S15, та чіткі шви дверей!
+ */
+function createSidePanelGouacheTexture(
+  carId: CarId,
+  bodyHex: number,
+  accentHex: number,
+  livery: LiveryId
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+
+  // Вертикальний гуашевий градієнт борту: теплий блік зверху на ребрі крила -> холодний рефлекс асфальту біля порога!
+  const grad = ctx.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0.0, shiftHex(bodyHex, 1.16));
+  grad.addColorStop(0.36, hexToCss(bodyHex));
+  grad.addColorStop(0.76, shiftHex(bodyHex, 0.82, 12));
+  grad.addColorStop(1.0, shiftHex(bodyHex, 0.62, 22));
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 512, 256);
+
+  // М'який світлий гуашевий мазок вздовж плечового ребра (y ~ 92px у Canvas, що відповідає v ~ 0.64)
+  ctx.fillStyle = 'rgba(255, 246, 225, 0.24)';
+  ctx.fillRect(0, 82, 512, 16);
+
+  // Фірмова двоколірна схема Panda Trueno AE86 (чорний низ порогів і бамперів + тонка чорна смужка мовдингу!)
+  if (carId === 'ae86' && bodyHex === 0xf1f5f9) {
+    ctx.fillStyle = '#181e2c';
+    ctx.fillRect(0, 152, 512, 104);
+    ctx.fillRect(0, 136, 512, 8);
+  } else if (livery === 'tokyo_tear') {
+    // Стрімка чорна графіка борту VeilSide (як у Хана в Tokyo Drift!)
+    ctx.fillStyle = hexToCss(accentHex);
+    ctx.beginPath();
+    ctx.moveTo(110, 210);
+    ctx.lineTo(395, 68);
+    ctx.lineTo(512, 68);
+    ctx.lineTo(512, 256);
+    ctx.lineTo(140, 256);
+    ctx.closePath();
+    ctx.fill();
+  } else if (livery === 'rising_drift') {
+    ctx.fillStyle = hexToCss(accentHex);
+    ctx.globalAlpha = 0.85;
+    ctx.beginPath();
+    ctx.moveTo(90, 215);
+    ctx.lineTo(440, 110);
+    ctx.lineTo(460, 145);
+    ctx.lineTo(110, 240);
+    ctx.closePath();
+    ctx.fill();
+    ctx.globalAlpha = 1.0;
+  }
+
+  // Акуратні темні графічні лінії розшивки дверей і крил!
+  ctx.strokeStyle = 'rgba(18, 24, 38, 0.72)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  // Передній і задній стик дверей
+  ctx.moveTo(182, 70);
+  ctx.lineTo(182, 232);
+  ctx.moveTo(324, 70);
+  ctx.lineTo(312, 232);
+  ctx.stroke();
+
+  // Ручка дверей
+  ctx.fillStyle = '#181e2c';
+  ctx.fillRect(286, 106, 18, 6);
+
+  const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
   tex.needsUpdate = true;
   return tex;
 }
 
-function createPainterlyGlassTexture(): THREE.CanvasTexture {
-  const S = 256;
-  const c = document.createElement('canvas');
-  c.width = S;
-  c.height = S;
-  const ctx = c.getContext('2d')!;
+/**
+ * Текстура горизонтальної панелі капота або багажника [256x256]:
+ * Коли isCarbon = true — покриває 100% панелі матово-графітовим гуашевим карбоном із чіткою рамкою шва по краях!
+ */
+function createTopDeckGouacheTexture(
+  carId: CarId,
+  bodyHex: number,
+  accentHex: number,
+  livery: LiveryId,
+  isCarbon: boolean
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
 
-  const g = ctx.createLinearGradient(0, 0, S, S);
-  g.addColorStop(0.0, '#364663');
-  g.addColorStop(0.45, '#222d42');
-  g.addColorStop(1.0, '#182030');
+  if (isCarbon) {
+    const cg = ctx.createLinearGradient(0, 0, 256, 256);
+    cg.addColorStop(0, '#273044');
+    cg.addColorStop(0.5, '#1b2232');
+    cg.addColorStop(1, '#232c3f');
+    ctx.fillStyle = cg;
+    ctx.fillRect(0, 0, 256, 256);
+
+    // М'який діагональний гуашевий блік на карбоні
+    ctx.fillStyle = 'rgba(148, 172, 214, 0.14)';
+    ctx.beginPath();
+    ctx.moveTo(25, 0);
+    ctx.lineTo(95, 0);
+    ctx.lineTo(215, 256);
+    ctx.lineTo(145, 256);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    const bg = ctx.createLinearGradient(0, 0, 256, 0);
+    bg.addColorStop(0, shiftHex(bodyHex, 0.94));
+    bg.addColorStop(0.35, shiftHex(bodyHex, 1.12));
+    bg.addColorStop(0.65, hexToCss(bodyHex));
+    bg.addColorStop(1, shiftHex(bodyHex, 0.92));
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, 256, 256);
+
+    if (livery === 'twin_stripes' && carId !== 'ae86') {
+      ctx.fillStyle = hexToCss(accentHex);
+      ctx.fillRect(86, 0, 28, 256);
+      ctx.fillRect(142, 0, 28, 256);
+    }
+  }
+
+  // Жінки жабер вентиляції капота для турбо-версій S15 / Supra / R34
+  if (carId === 's15' || carId === 'supra' || carId === 'r34') {
+    ctx.fillStyle = 'rgba(15, 20, 32, 0.55)';
+    ctx.fillRect(62, 108, 38, 10);
+    ctx.fillRect(62, 128, 38, 10);
+    ctx.fillRect(156, 108, 38, 10);
+    ctx.fillRect(156, 128, 38, 10);
+  }
+
+  // Тонкий графічний шов крил по боках капота (x = 0..4, x = 252..256)
+  ctx.strokeStyle = 'rgba(16, 22, 36, 0.85)';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(0, 0, 256, 256);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Ілюстративне гуашеве скло вікон із холодним відблиском вечірнього неба та золотим штрихом ліхтарів!
+ */
+function createGouacheWindowTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+
+  const g = ctx.createLinearGradient(0, 0, 0, 256);
+  g.addColorStop(0, '#142038');
+  g.addColorStop(0.6, '#1d2d4a');
+  g.addColorStop(1, '#263b5e');
   ctx.fillStyle = g;
-  ctx.fillRect(0, 0, S, S);
+  ctx.fillRect(0, 0, 256, 256);
 
-  // М'який діагональний гуашевий блік неба по склу
-  ctx.fillStyle = 'rgba(186, 208, 238, 0.20)';
+  // Силуети двох спортивних ковшів Recaro ледь видні за склом
+  ctx.fillStyle = 'rgba(14, 20, 34, 0.65)';
   ctx.beginPath();
-  ctx.moveTo(S * 0.14, S * 0.88);
-  ctx.lineTo(S * 0.56, S * 0.12);
-  ctx.lineTo(S * 0.72, S * 0.12);
-  ctx.lineTo(S * 0.30, S * 0.88);
+  ctx.roundRect(46, 95, 58, 140, 16);
+  ctx.roundRect(152, 95, 58, 140, 16);
+  ctx.fill();
+
+  // Дві характерні діагональні гуашеві смуги відблиску (небо + теплий вуличний ліхтар!)
+  ctx.fillStyle = 'rgba(148, 182, 228, 0.34)';
+  ctx.beginPath();
+  ctx.moveTo(32, 0);
+  ctx.lineTo(86, 0);
+  ctx.lineTo(176, 256);
+  ctx.lineTo(122, 256);
   ctx.closePath();
   ctx.fill();
 
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
-}
+  ctx.fillStyle = 'rgba(255, 208, 128, 0.24)';
+  ctx.beginPath();
+  ctx.moveTo(104, 0);
+  ctx.lineTo(126, 0);
+  ctx.lineTo(216, 256);
+  ctx.lineTo(194, 256);
+  ctx.closePath();
+  ctx.fill();
 
-function createTireSidewallTexture(): THREE.CanvasTexture {
-  const S = 128;
-  const c = document.createElement('canvas');
-  c.width = S;
-  c.height = S;
-  const ctx = c.getContext('2d')!;
-  ctx.clearRect(0, 0, S, S);
-  const tex = new THREE.CanvasTexture(c);
-  tex.needsUpdate = true;
-  return tex;
-}
+  ctx.strokeStyle = '#111726';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(0, 0, 256, 256);
 
-function createJdmLicensePlateTexture(numText: string): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 128;
-  c.height = 64;
-  const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#e8eef5';
-  ctx.fillRect(0, 0, 128, 64);
-  ctx.strokeStyle = '#334155';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(2, 2, 124, 60);
-
-  ctx.fillStyle = '#1e293b';
-  ctx.font = 'bold 24px sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(numText, 64, 43);
-
-  const tex = new THREE.CanvasTexture(c);
+  const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;

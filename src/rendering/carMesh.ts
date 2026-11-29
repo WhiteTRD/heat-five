@@ -28,8 +28,6 @@ export class HeroCarRenderer {
   private shiftPopFlash: THREE.PointLight;
   public headSpotLight: THREE.SpotLight;
   private headSpotTarget = new THREE.Object3D();
-  private beamDecalMat: THREE.MeshBasicMaterial;
-  private beamPlane: THREE.Mesh;
 
   public tailWorldL = new THREE.Vector3();
   public tailWorldR = new THREE.Vector3();
@@ -46,7 +44,7 @@ export class HeroCarRenderer {
     this.elevationGroup.add(this.wheelContainer);
 
     this.shadowMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.35, 4.55),
+      new THREE.PlaneGeometry(2.35, 4.65),
       new THREE.MeshBasicMaterial({
         map: createCarContactShadowTexture(),
         transparent: true,
@@ -54,26 +52,26 @@ export class HeroCarRenderer {
       })
     );
     this.shadowMesh.rotation.x = -Math.PI / 2;
-    this.shadowMesh.position.y = 0.062;
+    this.shadowMesh.position.y = 0.032;
     this.root.add(this.shadowMesh);
 
     this.underglowMat = new THREE.MeshBasicMaterial({
       map: createUnderglowTexture(),
-      color: 0x22d3ee,
+      color: 0x00e5ff,
       transparent: true,
       opacity: 0.0,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    this.underglowMesh = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 4.8), this.underglowMat);
+    this.underglowMesh = new THREE.Mesh(new THREE.PlaneGeometry(3.1, 4.9), this.underglowMat);
     this.underglowMesh.rotation.x = -Math.PI / 2;
-    this.underglowMesh.position.y = 0.065;
+    this.underglowMesh.position.y = 0.036;
     this.root.add(this.underglowMesh);
 
     this.brakeGlowMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(5.6, 5.6),
+      new THREE.PlaneGeometry(5.2, 5.2),
       new THREE.MeshBasicMaterial({
-        map: createRadialGlowTexture('#ff3366'),
+        map: createRadialGlowTexture('#ff1e42'),
         transparent: true,
         opacity: 0.16,
         blending: THREE.AdditiveBlending,
@@ -81,34 +79,23 @@ export class HeroCarRenderer {
       })
     );
     this.brakeGlowMesh.rotation.x = -Math.PI / 2;
-    this.brakeGlowMesh.position.set(0, 0.068, 3.1);
+    this.brakeGlowMesh.position.set(0, 0.038, 3.0);
     this.root.add(this.brakeGlowMesh);
 
-    const beamTex = createSoftVolumetricHeadlightTexture();
-    this.beamDecalMat = new THREE.MeshBasicMaterial({
-      map: beamTex,
-      transparent: true,
-      opacity: 0.20,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    this.beamPlane = new THREE.Mesh(new THREE.PlaneGeometry(12.5, 18.0), this.beamDecalMat);
-    this.beamPlane.rotation.x = -Math.PI / 2;
-    this.beamPlane.position.set(0, 0.070, -11.4);
-    this.root.add(this.beamPlane);
-
-    this.headSpotLight = new THREE.SpotLight(0xffeacc, 34, 38, Math.PI * 0.28, 0.72, 1.4);
-    this.headSpotLight.position.set(0, 1.15, -1.5);
+    // Теплий бурштиновий прожектор фар винесений ПЕРЕД бампер (м'яко підсвічує гуашевий асфальт без різкої білої плями!)
+    this.headSpotLight = new THREE.SpotLight(0xffcf78, 16, 28, Math.PI * 0.25, 0.78, 1.45);
+    this.headSpotLight.position.set(0, 0.48, -2.45);
     this.headSpotTarget.position.set(0, 0.0, -16.5);
     this.elevationGroup.add(this.headSpotLight);
     this.elevationGroup.add(this.headSpotTarget);
     this.headSpotLight.target = this.headSpotTarget;
 
-    const flameGeo = new THREE.BoxGeometry(0.16, 0.16, 1.15);
+    const flameGeo = new THREE.ConeGeometry(0.11, 1.25, 8);
+    flameGeo.rotateX(Math.PI * 0.5);
     const flameMat = new THREE.MeshBasicMaterial({
       color: 0x38bdf8,
       transparent: true,
-      opacity: 0.90,
+      opacity: 0.92,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -121,11 +108,11 @@ export class HeroCarRenderer {
     this.bodyPivot.add(this.nitroFlameR);
 
     this.backfireMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(0.38, 0.24, 0.85),
+      new THREE.ConeGeometry(0.18, 0.95, 8).rotateX(Math.PI * 0.5),
       new THREE.MeshBasicMaterial({
-        color: 0xffaa33,
+        color: 0xff9f1c,
         transparent: true,
-        opacity: 0.90,
+        opacity: 0.92,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       })
@@ -133,12 +120,12 @@ export class HeroCarRenderer {
     this.backfireMesh.visible = false;
     this.bodyPivot.add(this.backfireMesh);
 
-    const ringGeo = new THREE.RingGeometry(0.32, 0.48, 16);
+    const ringGeo = new THREE.RingGeometry(0.30, 0.46, 18);
     ringGeo.rotateX(-Math.PI / 2);
     this.shiftRingMesh = new THREE.Mesh(
       ringGeo,
       new THREE.MeshBasicMaterial({
-        color: 0xfde68a,
+        color: 0xffd166,
         transparent: true,
         opacity: 0,
         blending: THREE.AdditiveBlending,
@@ -149,8 +136,8 @@ export class HeroCarRenderer {
     this.shiftRingMesh.visible = false;
     this.elevationGroup.add(this.shiftRingMesh);
 
-    this.shiftPopFlash = new THREE.PointLight(0xff8833, 0, 8, 2);
-    this.shiftPopFlash.position.set(0, 0.38, 2.2);
+    this.shiftPopFlash = new THREE.PointLight(0xff8833, 0, 9, 2);
+    this.shiftPopFlash.position.set(0, 0.38, 2.5);
     this.elevationGroup.add(this.shiftPopFlash);
 
     this.rebuildCar(initialTuning, initialStyle);
@@ -180,54 +167,59 @@ export class HeroCarRenderer {
     }
     this.wheelContainer.add(built.wheelFL, built.wheelFR, built.wheelRL, built.wheelRR);
 
-    const spec = CAR_CATALOG[tuning.carIndex];
-    const neon = NEON_PRESETS[tuning.neonIndex];
+    const spec = CAR_CATALOG[tuning.carIndex] ?? CAR_CATALOG[1];
+    const neon = NEON_PRESETS[tuning.neonIndex] ?? NEON_PRESETS[0];
     const W = spec.width;
     const L = spec.length;
     const H = spec.chassisHeight;
-    const wideBonus = tuning.aeroStage === 3 ? 0.18 : tuning.aeroStage === 2 ? 0.08 : 0;
+    const wideBonus = tuning.aeroStage === 3 ? 0.14 : tuning.aeroStage === 2 ? 0.06 : 0;
     const y0 = built.rideBaseY;
 
-    this.baseShadowScale.set((W + wideBonus) / 2.15, L / 4.35);
+    this.baseShadowScale.set((W + wideBonus) / 2.1, L / 4.4);
     this.shadowMesh.scale.set(this.baseShadowScale.x, this.baseShadowScale.y, 1);
-    this.underglowMesh.scale.set((W + wideBonus) / 2.0, L / 4.2, 1);
+    this.underglowMesh.scale.set((W + wideBonus) / 1.95, L / 4.25, 1);
 
     if (neon.intensity > 0.01) {
       this.underglowMat.color.setHex(neon.hex);
-      this.underglowMat.opacity = 0.42 * neon.intensity;
+      this.underglowMat.opacity = 0.56 * neon.intensity;
       this.underglowMesh.visible = true;
     } else {
       this.underglowMat.opacity = 0;
       this.underglowMesh.visible = false;
     }
 
-    this.headSpotLight.color.setHex(0xffeacc);
+    // Позиціонуємо джерело світла фар точно перед бампером конкретного кузова!
+    this.headSpotLight.position.set(0, y0 + H * 0.65, -L * 0.5 - 0.16);
+    this.headSpotTarget.position.set(0, 0.0, -L * 0.5 - 18.0);
 
-    this.tailAnchorL.position.set(-W * 0.33, y0 + H * 0.65, L * 0.5 + 0.06);
-    this.tailAnchorR.position.set(W * 0.33, y0 + H * 0.65, L * 0.5 + 0.06);
+    this.tailAnchorL.position.set(-W * 0.31, y0 + H * 0.66, L * 0.5 + 0.05);
+    this.tailAnchorR.position.set(W * 0.31, y0 + H * 0.66, L * 0.5 + 0.05);
 
-    this.nitroFlameL.position.set(-W * 0.28, y0 + 0.10, L * 0.5 + 0.65);
-    this.nitroFlameR.position.set(W * 0.28, y0 + 0.10, L * 0.5 + 0.65);
-    this.backfireMesh.position.set(tuning.engineLevel <= 2 ? W * 0.28 : 0, y0 + 0.12, L * 0.5 + 0.48);
-    this.shiftRingMesh.position.set(0, y0 + 0.15, L * 0.5 + 0.42);
-    this.beamPlane.position.set(0, 0.070, -L * 0.5 - 8.8);
-    this.brakeGlowMesh.position.set(0, 0.068, L * 0.5 + 1.5);
+    this.nitroFlameL.position.set(-W * 0.28, y0 + 0.08, L * 0.5 + 0.65);
+    this.nitroFlameR.position.set(W * 0.28, y0 + 0.08, L * 0.5 + 0.65);
+    this.backfireMesh.position.set(
+      spec.id === 'charger' || spec.id === 'r34' ? -W * 0.28 : W * 0.27,
+      y0 + 0.08,
+      L * 0.5 + 0.52
+    );
+    this.shiftRingMesh.position.set(0, y0 + 0.14, L * 0.5 + 0.42);
+    this.brakeGlowMesh.position.set(0, 0.038, L * 0.5 + 1.45);
   }
 
   sync(car: VehiclePhysics, ctrl: ControlState, headlightMult: number, dt: number): void {
-    // Корінь лишається на землі (щоб контактна тінь проєктувалася під машиною під час стрибків з трампліна!),
-    // а корпус і колеса підіймаються на висоту car.y!
     this.root.position.set(car.x, 0, car.z);
     this.root.rotation.y = car.yaw;
 
     const elevY = Math.max(0, car.y) + Math.max(-0.04, car.bodyHeave);
-    this.elevationGroup.position.y = elevY + 0.038;
+    this.elevationGroup.position.y = elevY + 0.015;
 
     const airShrink = 1.0 / (1.0 + Math.max(0, car.y) * 0.18);
     this.shadowMesh.scale.set(this.baseShadowScale.x * airShrink, this.baseShadowScale.y * airShrink, 1);
-    (this.shadowMesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0.28, 0.85 * airShrink);
-    this.beamPlane.visible = car.y < 0.6;
+    (this.shadowMesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0.28, 0.88 * airShrink);
     this.brakeGlowMesh.visible = car.y < 0.6;
+    if (this.underglowMat.opacity > 0.01) {
+      this.underglowMesh.visible = car.y < 0.55;
+    }
 
     this.bodyPivot.rotation.z = car.bodyRoll;
     this.bodyPivot.rotation.x = car.bodyPitch;
@@ -243,14 +235,14 @@ export class HeroCarRenderer {
 
     const isBraking = ctrl.brake > 0.1 || ctrl.handbrake;
     if (this.activeBuilt) {
-      this.activeBuilt.tailLightMat.color.setHex(isBraking ? 0xff4d82 : 0xd92654);
+      this.activeBuilt.tailLightMat.color.setHex(isBraking ? 0xff3b5c : 0xd91e41);
     }
-    (this.brakeGlowMesh.material as THREE.MeshBasicMaterial).opacity = isBraking ? 0.38 : 0.14;
+    (this.brakeGlowMesh.material as THREE.MeshBasicMaterial).opacity = isBraking ? 0.46 : 0.16;
 
-    this.headSpotLight.intensity = 32 * headlightMult;
-    this.beamDecalMat.opacity = Math.min(0.32, 0.19 * headlightMult);
+    this.headSpotLight.intensity = 46 * headlightMult;
 
-    this.nitroFlameL.visible = car.isBoosting;
+    const dualExhaust = car.spec.id === 'charger' || car.spec.id === 'r34' || car.tuning.engineLevel >= 4;
+    this.nitroFlameL.visible = car.isBoosting && dualExhaust;
     this.nitroFlameR.visible = car.isBoosting;
     if (car.isBoosting) {
       const flicker = 0.78 + Math.random() * 0.62;
@@ -272,7 +264,7 @@ export class HeroCarRenderer {
     }
 
     if ((car.justShifted && car.speedKmh > 35) || car.backfireTimer > 0) {
-      this.shiftPopFlash.intensity = 14;
+      this.shiftPopFlash.intensity = 18;
       this.backfireMesh.visible = true;
       this.backfireMesh.scale.setScalar(0.8 + Math.random() * 0.6);
     } else {
@@ -288,9 +280,9 @@ export function createCarContactShadowTexture(): THREE.CanvasTexture {
   shadowCanvas.height = 128;
   const sctx = shadowCanvas.getContext('2d')!;
   const sgrad = sctx.createRadialGradient(32, 64, 8, 32, 64, 30);
-  sgrad.addColorStop(0, 'rgba(22, 30, 48, 0.82)');
-  sgrad.addColorStop(0.70, 'rgba(22, 30, 48, 0.42)');
-  sgrad.addColorStop(1, 'rgba(22, 30, 48, 0)');
+  sgrad.addColorStop(0, 'rgba(12, 18, 34, 0.90)');
+  sgrad.addColorStop(0.72, 'rgba(12, 18, 34, 0.48)');
+  sgrad.addColorStop(1, 'rgba(12, 18, 34, 0)');
   sctx.fillStyle = sgrad;
   sctx.fillRect(0, 0, 64, 128);
   const tex = new THREE.CanvasTexture(shadowCanvas);
@@ -303,9 +295,9 @@ function createUnderglowTexture(): THREE.CanvasTexture {
   canvas.width = 128;
   canvas.height = 128;
   const ctx = canvas.getContext('2d')!;
-  const grad = ctx.createRadialGradient(64, 64, 12, 64, 64, 60);
-  grad.addColorStop(0.0, 'rgba(255,255,255,0.95)');
-  grad.addColorStop(0.55, 'rgba(255,255,255,0.48)');
+  const grad = ctx.createRadialGradient(64, 64, 10, 64, 64, 60);
+  grad.addColorStop(0.0, 'rgba(255,255,255,0.96)');
+  grad.addColorStop(0.58, 'rgba(255,255,255,0.52)');
   grad.addColorStop(1.0, 'rgba(255,255,255,0.0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 128, 128);
@@ -315,38 +307,9 @@ function createUnderglowTexture(): THREE.CanvasTexture {
 }
 
 export function createSoftVolumetricHeadlightTexture(): THREE.DataTexture {
-  const size = 128;
+  const size = 64;
   const data = new Uint8Array(size * size * 4);
-
-  for (let y = 0; y < size; y++) {
-    const v = 1.0 - y / (size - 1);
-    const startFade = Math.min(1.0, v / 0.09);
-    const distFade = Math.pow(Math.max(0, 1.0 - v), 1.55);
-
-    for (let x = 0; x < size; x++) {
-      const u = (x / (size - 1)) * 2.0 - 1.0;
-      const spread = 0.12 + v * 0.50;
-
-      const cLeft = -0.11 * (1.0 - v * 0.45);
-      const cRight = 0.11 * (1.0 - v * 0.45);
-
-      const gL = Math.exp(-Math.pow((u - cLeft) / spread, 2.0) * 2.2);
-      const gR = Math.exp(-Math.pow((u - cRight) / spread, 2.0) * 2.2);
-      const edgeGuard = Math.max(0, 1.0 - Math.pow(Math.abs(u), 3.0));
-
-      const intensity = Math.min(1.0, (gL + gR) * 0.52 * startFade * distFade * edgeGuard);
-
-      const idx = (y * size + x) * 4;
-      data[idx + 0] = 255;
-      data[idx + 1] = 238;
-      data[idx + 2] = 200;
-      data[idx + 3] = Math.round(intensity * 255);
-    }
-  }
-
   const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
-  tex.magFilter = THREE.LinearFilter;
-  tex.minFilter = THREE.LinearFilter;
   tex.needsUpdate = true;
   return tex;
 }

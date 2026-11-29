@@ -45,7 +45,7 @@ function getEffectiveViewport(): { w: number; h: number } {
 }
 
 // 1. Рендерер Three.js із м'якими тінями PCFSoftShadowMap та 4x MSAA
-const targetDpr = isMobileGPU ? Math.min(window.devicePixelRatio, 1.5) : Math.min(window.devicePixelRatio, 2.0);
+const targetDpr = isMobileGPU ? Math.min(window.devicePixelRatio, 1.35) : Math.min(window.devicePixelRatio, 1.5);
 const renderer = new THREE.WebGLRenderer({
   antialias: true,
   powerPreference: 'high-performance',
@@ -61,8 +61,7 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 appEl.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.environment = buildProceduralNightEnvMap(renderer);
-scene.environmentIntensity = 0.42;
+void buildProceduralNightEnvMap;
 
 let weatherIdx = 0;
 let tireIdx = 0;
@@ -122,9 +121,9 @@ const msaaTarget = new THREE.WebGLRenderTarget(
   Math.max(1, Math.floor(initVp.w * targetDpr)),
   Math.max(1, Math.floor(initVp.h * targetDpr)),
   {
-    type: THREE.HalfFloatType,
+    type: THREE.UnsignedByteType,
     format: THREE.RGBAFormat,
-    samples: isMobileGPU ? 0 : 4,
+    samples: isMobileGPU ? 0 : 2,
   }
 );
 
@@ -167,7 +166,7 @@ const applyLightingAndPostForState = () => {
   moonLight.color.setHex(preset.keyLightHex);
   moonLight.intensity = preset.keyLightIntensity;
 
-  const sd = hud.isStyleLabOpen ? 26 : 48;
+  const sd = hud.isStyleLabOpen ? 38 : 54;
   moonLight.shadow.camera.left = -sd;
   moonLight.shadow.camera.right = sd;
   moonLight.shadow.camera.top = sd;
@@ -187,6 +186,7 @@ const syncStageVisibility = () => {
   appEl.classList.toggle('style-lab-active', lab);
   // Живий світ залишається видимим завжди: Вітрина 5 авто стоїть просто на справжньому S-вигині!
   cityRenderer.group.visible = true;
+  cityRenderer.meetCarsGroup.visible = !lab;
   styleLabStage.group.visible = lab;
   carRenderer.root.visible = !lab;
   vfx.group.visible = !lab;
@@ -406,6 +406,7 @@ function frame(now: number): void {
     elapsedTotal += rawDt;
     styleLabStage.animate(elapsedTotal);
     cameraRig.update(rawDt, carPhysics);
+    cityRenderer.updateTimeAndCar(elapsedTotal, -1.8, 2.2, 0, 0, 0, cameraRig.camera);
     const vp = getEffectiveViewport();
     hud.updateLineupLabels(cameraRig.camera, styleLabStage.slots, vp.w, vp.h);
     composer.render();
@@ -478,7 +479,8 @@ function frame(now: number): void {
     carPhysics.z,
     carPhysics.yaw,
     activeNeon.hex,
-    activeNeon.intensity
+    activeNeon.intensity,
+    cameraRig.camera
   );
   carRenderer.sync(carPhysics, ctrl, currentWeather().headlightIntensity, rawDt);
   vfx.update(
@@ -497,3 +499,40 @@ function frame(now: number): void {
 }
 
 requestAnimationFrame(frame);
+
+// Режим фотозйомки [F9] та dev-автоверифікації (?autosnap=1)
+let photoCounter = 1;
+const captureCompositeDataUrl = (): string => {
+  composer.render();
+  const glCanvas = renderer.domElement;
+  const out = document.createElement('canvas');
+  out.width = glCanvas.width;
+  out.height = glCanvas.height;
+  const ctx = out.getContext('2d')!;
+  ctx.drawImage(glCanvas, 0, 0);
+
+  const scale = glCanvas.width / Math.max(1, glCanvas.clientWidth);
+  const mapC = document.querySelector<HTMLCanvasElement>('#hf-minimap');
+  if (mapC && !hud.isStyleLabOpen) {
+    const r = mapC.getBoundingClientRect();
+    ctx.drawImage(mapC, r.left * scale, r.top * scale, r.width * scale, r.height * scale);
+  }
+  const tachC = document.querySelector<HTMLCanvasElement>('#hf-tach-canvas');
+  if (tachC && !hud.isStyleLabOpen) {
+    const r = tachC.getBoundingClientRect();
+    ctx.drawImage(tachC, r.left * scale, r.top * scale, r.width * scale, r.height * scale);
+  }
+  return out.toDataURL('image/png');
+};
+
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'F9') {
+    e.preventDefault();
+    const a = document.createElement('a');
+    a.download = `heat_five_snap_${photoCounter++}.png`;
+    a.href = captureCompositeDataUrl();
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+});

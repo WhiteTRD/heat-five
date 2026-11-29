@@ -5,10 +5,12 @@ export type CameraMode = 'fixed' | 'chase';
 export type StyleLabViewPreset = 'three_quarter' | 'game_angle';
 
 /**
- * Кінематографічна перспективна камера для ілюстративного світу Стилю №1:
- * - У Заїзді (FOV 29°, косий мальовничий ракурс 2.5D як на референсі №1): дає ідеальний баланс між
- *   деталізацією авто/будівель/калюж і читабельністю кривих доріг попереду!
- * - У Вітрині 5 Авто [V] (FOV 27°): показує всю діагональну п'ятірку машин прямо на живому S-вигині!
+ * Низька кінематографічна 2.5D-камера у пропорціях ілюстрації №1 та раннього «Форсажу»:
+ * - Дистанція 25.5 м під кутом 36° над горизонтом (замість 48 м супутникового огляду!) — машина виглядає
+ *   масивною й низькою, у кадрі чітко видно відкритий бокс майстерні, вивіску раменної, дроти на стовпах
+ *   і гру натрієвого світла ліхтарів по лаку кузова!
+ * - Під час Нітро плавно розширюється FOV (ефект втискання в крісло!), а в глибокому заносі камера ледь помітно
+ *   нахиляється за апексом повороту.
  */
 export class TactileCameraRig {
   public camera: THREE.PerspectiveCamera;
@@ -17,12 +19,14 @@ export class TactileCameraRig {
   public styleLabMode = false;
   public styleLabView: StyleLabViewPreset = 'three_quarter';
 
-  private showcaseAngle = 0.45;
+  private showcaseAngle = 0.52;
   private styleLabOrbitOffset = 0;
   private styleLabUserZoom = 1.0;
 
   private aspect: number;
   private currentZoom = 1.0;
+  private currentFov = 25;
+  private smoothDutchRoll = 0;
 
   private lookTarget = new THREE.Vector3();
   private smoothLookAheadX = 0;
@@ -34,8 +38,8 @@ export class TactileCameraRig {
 
   constructor(aspect: number) {
     this.aspect = aspect;
-    this.camera = new THREE.PerspectiveCamera(29, aspect, 1.2, 380);
-    this.camera.position.set(0, 44, 22);
+    this.camera = new THREE.PerspectiveCamera(25, aspect, 1.0, 440);
+    this.camera.position.set(0, 32, 36);
   }
 
   toggleMode(): CameraMode {
@@ -49,11 +53,11 @@ export class TactileCameraRig {
   }
 
   public addStyleLabOrbit(deltaYaw: number): void {
-    this.styleLabOrbitOffset = Math.max(-0.75, Math.min(0.75, this.styleLabOrbitOffset + deltaYaw));
+    this.styleLabOrbitOffset = Math.max(-0.85, Math.min(0.85, this.styleLabOrbitOffset + deltaYaw));
   }
 
   public addStyleLabZoom(delta: number): void {
-    this.styleLabUserZoom = Math.max(0.75, Math.min(2.1, this.styleLabUserZoom + delta));
+    this.styleLabUserZoom = Math.max(0.75, Math.min(2.2, this.styleLabUserZoom + delta));
   }
 
   addShake(amount: number): void {
@@ -68,31 +72,32 @@ export class TactileCameraRig {
 
   update(dt: number, car: VehiclePhysics): void {
     if (this.styleLabMode) {
-      const fovDeg = this.styleLabView === 'three_quarter' ? 27 : 29;
-      if (this.camera.fov !== fovDeg) {
+      const fovDeg = this.styleLabView === 'three_quarter' ? 23 : 25;
+      if (Math.abs(this.camera.fov - fovDeg) > 0.05) {
         this.camera.fov = fovDeg;
         this.camera.updateProjectionMatrix();
       }
 
       const halfTanV = Math.tan(THREE.MathUtils.degToRad(fovDeg * 0.5));
       const halfTanH = halfTanV * this.aspect;
-      const neededHalfW = 14.5;
-      const baseDist = Math.max(32.5, neededHalfW / Math.max(0.18, halfTanH));
+      // Панорамне кадрування 1:1 з ілюстрацією №1: ліворуч Бокс + Раменна, по центру 5 авто на S-вигині, праворуч Паркан + Бункер + Прапорець!
+      const neededHalfW = 18.4;
+      const baseDist = Math.max(45.5, neededHalfW / Math.max(0.20, halfTanH));
       const dist = baseDist / this.styleLabUserZoom;
 
       const elevRad =
         this.styleLabView === 'three_quarter'
-          ? THREE.MathUtils.degToRad(24.0)
-          : THREE.MathUtils.degToRad(58.0);
+          ? THREE.MathUtils.degToRad(34.5)
+          : THREE.MathUtils.degToRad(38.0);
 
-      const yaw = (this.styleLabView === 'three_quarter' ? 0.24 : 0.0) + this.styleLabOrbitOffset;
+      const yaw = (this.styleLabView === 'three_quarter' ? -0.18 : -0.15) + this.styleLabOrbitOffset;
 
       const cy = Math.sin(elevRad) * dist;
       const ch = Math.cos(elevRad) * dist;
 
       const focusX = 0.6;
-      const focusY = this.styleLabView === 'three_quarter' ? 1.15 : 0.35;
-      const focusZ = 1.0;
+      const focusY = 0.55;
+      const focusZ = 2.0;
 
       this.camera.position.set(
         focusX + Math.sin(yaw) * ch,
@@ -105,38 +110,42 @@ export class TactileCameraRig {
       return;
     }
 
-    if (this.camera.fov !== 29) {
-      this.camera.fov = 29;
+    // Живе розширення FOV під Нітро (відчуття прискорення Форсажу!)
+    const targetFov = this.showcaseMode ? 23 : car.isBoosting ? 29.5 : 25.0;
+    this.currentFov += (targetFov - this.currentFov) * Math.min(1, dt * 6.5);
+    if (Math.abs(this.camera.fov - this.currentFov) > 0.02) {
+      this.camera.fov = this.currentFov;
       this.camera.updateProjectionMatrix();
     }
 
     this.shakeTime += dt * 40;
     this.shakeTrauma = Math.max(0, this.shakeTrauma - dt * 2.8);
     const shakePow = this.shakeTrauma * this.shakeTrauma;
-    const shakeX = Math.sin(this.shakeTime * 1.7) * shakePow * 0.65;
-    const shakeZ = Math.cos(this.shakeTime * 2.3) * shakePow * 0.65;
+    const shakeX = Math.sin(this.shakeTime * 1.7) * shakePow * 0.48;
+    const shakeZ = Math.cos(this.shakeTime * 2.3) * shakePow * 0.48;
 
     const speedRatio = Math.min(1.25, car.speedKmh / 115);
-    const airZoomOut = car.isAirborne ? Math.min(0.12, car.y * 0.035) : 0;
+    const airZoomOut = car.isAirborne ? Math.min(0.14, car.y * 0.04) : 0;
     const targetZoom = this.showcaseMode
-      ? 2.25
-      : (car.isBoosting ? 0.87 : 1.0) - speedRatio * 0.14 - airZoomOut;
+      ? 1.0
+      : 1.0 - speedRatio * 0.14 - airZoomOut;
     this.currentZoom += (targetZoom - this.currentZoom) * Math.min(1, dt * 5.2);
-    this.smoothCarY += (Math.max(0, car.y) * 0.45 - this.smoothCarY) * Math.min(1, dt * 8.0);
+    this.smoothCarY += (Math.max(0, car.y) * 0.55 - this.smoothCarY) * Math.min(1, dt * 8.5);
 
     if (this.showcaseMode) {
-      this.showcaseAngle += dt * 0.38;
-      const portraitMult = this.aspect < 0.85 ? 1.45 : 1.0;
-      const orbitDist = 15.8 * portraitMult;
-      const elev = THREE.MathUtils.degToRad(23);
+      // Камерний низький ракурс гаража: машина крупним планом у правій частині екрана!
+      this.showcaseAngle += dt * 0.34;
+      const portraitMult = this.aspect < 0.85 ? 1.42 : 1.0;
+      const orbitDist = 10.6 * portraitMult;
+      const elev = THREE.MathUtils.degToRad(17.5);
       const sy = Math.sin(elev) * orbitDist;
       const sh = Math.cos(elev) * orbitDist;
 
-      const offsetSide = this.aspect > 1.1 ? -1.45 : 0;
+      const offsetSide = this.aspect > 1.1 ? -1.15 : 0;
       const rightVecX = Math.cos(this.showcaseAngle);
       const rightVecZ = -Math.sin(this.showcaseAngle);
       const fx = car.x + rightVecX * offsetSide;
-      const fz = car.z + rightVecZ * offsetSide + (this.aspect < 0.85 ? 2.2 : 0);
+      const fz = car.z + rightVecZ * offsetSide + (this.aspect < 0.85 ? 1.6 : 0);
 
       this.camera.position.set(
         fx + Math.sin(this.showcaseAngle) * sh,
@@ -144,34 +153,47 @@ export class TactileCameraRig {
         fz + Math.cos(this.showcaseAngle) * sh
       );
       this.camera.up.set(0, 1, 0);
-      this.lookTarget.set(fx, 0.55 + this.smoothCarY, fz);
+      this.lookTarget.set(fx, 0.52 + this.smoothCarY, fz);
       this.camera.lookAt(this.lookTarget);
       return;
     }
 
-    const portraitDistMult = this.aspect < 0.85 ? 0.85 / Math.max(0.4, this.aspect) : 1.0;
-    const wideLandscapeBonus = this.aspect > 1.75 ? 1.0 + Math.min(0.24, (this.aspect - 1.75) * 0.20) : 1.0;
-    // Камера 48 м дає точний масштаб ілюстрації №1: видно і салон/спойлер авто, і інструменти в майстерні, і гольф-лунку!
-    const camDist = (48 * portraitDistMult * wideLandscapeBonus) / this.currentZoom;
+    // Панорамний ізометричний масштаб 1:1 з референсом №1 (~36 м ширина кадру, авто = 12.5% ширини екрана):
+    // у кадрі одночасно читаються Відкритий Бокс, Раменна, весь S-вигин дороги, Білий Штакетник, Бункер і Прапорець Гольф-клубу!
+    const halfTanV = Math.tan(THREE.MathUtils.degToRad(this.currentFov * 0.5));
+    const halfTanH = halfTanV * Math.max(0.45, this.aspect);
+    const neededPlayHalfW = 17.8;
+    const basePlayDist = Math.max(44.5, neededPlayHalfW / halfTanH);
+    const camDist = basePlayDist / this.currentZoom;
 
-    const pitchFromVert = THREE.MathUtils.degToRad(31);
-    const camY = Math.cos(pitchFromVert) * camDist;
-    const camHoriz = Math.sin(pitchFromVert) * camDist;
-    const portraitShift = this.aspect < 0.85 ? 2.2 : 0;
+    const elevAboveHorizon = THREE.MathUtils.degToRad(36.5);
+    const camY = Math.sin(elevAboveHorizon) * camDist;
+    const camHoriz = Math.cos(elevAboveHorizon) * camDist;
+    const portraitShift = this.aspect < 0.85 ? 1.8 : 0;
+
+    // Легкий кінематографічний нахил горизонту в бік заносу (до 1.6°)
+    const targetDutch = car.isDrifting ? Math.max(-0.028, Math.min(0.028, car.yawRate * 0.012)) : 0;
+    this.smoothDutchRoll += (targetDutch - this.smoothDutchRoll) * Math.min(1, dt * 6.0);
 
     if (this.mode === 'fixed') {
-      const lookMult = this.aspect > 1.75 ? 0.46 : 0.34;
+      // Діагональний ізометричний азимут (-0.18 рад), щоб одночасно було видно фасади майстерні й раменної та гольф-поле!
+      const isoAzimuth = -0.18;
+      const lookMult = this.aspect > 1.75 ? 0.34 : 0.26;
       const targetLAX = car.vx * lookMult;
       const targetLAZ = car.vz * lookMult;
-      this.smoothLookAheadX += (targetLAX - this.smoothLookAheadX) * Math.min(1, dt * 5.0);
-      this.smoothLookAheadZ += (targetLAZ - this.smoothLookAheadZ) * Math.min(1, dt * 5.0);
+      this.smoothLookAheadX += (targetLAX - this.smoothLookAheadX) * Math.min(1, dt * 5.2);
+      this.smoothLookAheadZ += (targetLAZ - this.smoothLookAheadZ) * Math.min(1, dt * 5.2);
 
-      const focusX = car.x + this.smoothLookAheadX + shakeX;
-      const focusZ = car.z + this.smoothLookAheadZ + portraitShift + shakeZ;
+      const focusX = car.x + 1.4 + this.smoothLookAheadX + shakeX;
+      const focusZ = car.z - 2.4 + this.smoothLookAheadZ + portraitShift + shakeZ;
 
-      this.camera.position.set(focusX, camY + this.smoothCarY, focusZ + camHoriz);
-      this.camera.up.set(0, 1, 0);
-      this.lookTarget.set(focusX, this.smoothCarY, focusZ);
+      this.camera.position.set(
+        focusX + Math.sin(isoAzimuth) * camHoriz,
+        camY + this.smoothCarY,
+        focusZ + Math.cos(isoAzimuth) * camHoriz
+      );
+      this.camera.up.set(Math.sin(this.smoothDutchRoll), Math.cos(this.smoothDutchRoll), 0);
+      this.lookTarget.set(focusX, 0.38 + this.smoothCarY, focusZ);
       this.camera.lookAt(this.lookTarget);
     } else {
       let angleDiff = car.yaw - this.smoothChaseYaw;
@@ -181,14 +203,14 @@ export class TactileCameraRig {
 
       const fwdX = -Math.sin(this.smoothChaseYaw);
       const fwdZ = -Math.cos(this.smoothChaseYaw);
-      const lookAhead = 4.6 + speedRatio * 5.2 - portraitShift * 0.5;
+      const lookAhead = 3.8 + speedRatio * 4.2 - portraitShift * 0.4;
 
       const focusX = car.x + fwdX * lookAhead + shakeX;
       const focusZ = car.z + fwdZ * lookAhead + shakeZ;
 
-      this.camera.position.set(focusX - fwdX * camHoriz, camY + this.smoothCarY, focusZ - fwdZ * camHoriz);
-      this.camera.up.set(0, 1, 0);
-      this.lookTarget.set(focusX, this.smoothCarY, focusZ);
+      this.camera.position.set(focusX - fwdX * camHoriz, camY * 0.86 + this.smoothCarY, focusZ - fwdZ * camHoriz);
+      this.camera.up.set(Math.sin(this.smoothDutchRoll), Math.cos(this.smoothDutchRoll), 0);
+      this.lookTarget.set(focusX, 0.45 + this.smoothCarY, focusZ);
       this.camera.lookAt(this.lookTarget);
     }
   }

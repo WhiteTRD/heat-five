@@ -495,7 +495,7 @@ export function createTestDistrictLayout(): CityDistrictLayout {
   // 3. ГОЛЬФ-КЛУБ: ФІГУРНІ ПІЩАНІ БУНКЕРИ ТА ГРІНИ З ЧЕРВОНИМИ ПРАПОРЦЯМИ
   // Лунка №1 лежить прямо праворуч від стартового S-вигину за білим штакетником (1:1 референс №1!)
   const golfBunkers: GolfBunkerPatch[] = [
-    { x: 13.4, z: 6.2, rx: 5.8, rz: 2.25, yaw: -0.64 }, // Головний бункер поруч із білим штакетником (1:1 кадр №1!)
+    { x: 11.6, z: 7.4, rx: 5.2, rz: 2.10, yaw: -0.64 }, // Головний бункер поруч із білим штакетником (1:1 кадр №1!)
     { x: 54, z: -12, rx: 8.5, rz: 3.6, yaw: 0.42 },
     { x: 78, z: 38, rx: 9.2, rz: 3.8, yaw: -0.35 },
     { x: 134, z: -10, rx: 10.0, rz: 4.1, yaw: 0.65 },
@@ -504,7 +504,7 @@ export function createTestDistrictLayout(): CityDistrictLayout {
   ];
 
   const golfGreens: GolfGreenPatch[] = [
-    { x: 21.8, z: 5.5, rx: 6.6, rz: 4.9, yaw: -0.25, flagX: 22.8, flagZ: 4.8 }, // Грін з червоним прапорцем прямо у стартовому кадрі!
+    { x: 17.2, z: 6.8, rx: 5.8, rz: 4.4, yaw: -0.25, flagX: 17.6, flagZ: 6.2 }, // Грін з червоним прапорцем прямо у стартовому кадрі!
     { x: 66, z: -18, rx: 9.5, rz: 7.0, yaw: 0.3, flagX: 68.5, flagZ: -19.2 },
     { x: 122, z: 16, rx: 10.5, rz: 7.8, yaw: -0.4, flagX: 125.0, flagZ: 14.5 },
     { x: 152, z: 26, rx: 9.0, rz: 6.8, yaw: 0.2, flagX: 154.2, flagZ: 27.0 },
@@ -751,20 +751,29 @@ export function createTestDistrictLayout(): CityDistrictLayout {
     });
   }
 
-  // 9. ВИГНУТІ ВУЛИЧНІ ЛІХТАРІ З ТЕПЛИМ БУРШТИНОВИМ СВІТЛОМ (перші 2 — біля майстерні та раменної з кадру №1!)
+  // 8.5. АВТОРСЬКА ГРУПА ОСІННІХ КЛЕНІВ І ТЕМНИХ ЯЛИН ПРАВОРУЧ ВІД S-ВИГИНУ ТА ГОЛЬФ-ЛУНКИ №1 (1:1 композиція кадру №1!)
+  trees.push(
+    { x: 18.6, z: -4.2, kind: 'autumn', scale: 1.38, tintHex: 0xdf7b26, colliderRadius: 0.72 },
+    { x: 22.8, z: -8.6, kind: 'pine', scale: 1.48, tintHex: 0x243b2c, colliderRadius: 0.72 },
+    { x: 24.4, z: -1.6, kind: 'pine', scale: 1.42, tintHex: 0x284030, colliderRadius: 0.72 },
+    { x: 20.8, z: 13.6, kind: 'pine', scale: 1.40, tintHex: 0x223829, colliderRadius: 0.72 },
+    { x: 24.2, z: 10.2, kind: 'pine', scale: 1.50, tintHex: 0x1e3325, colliderRadius: 0.72 },
+    { x: -1.8, z: -18.8, kind: 'autumn', scale: 1.18, tintHex: 0xe3842b, colliderRadius: 0.72 }
+  );
+
+  // 9. ВИГНУТІ ВУЛИЧНІ ЛІХТАРІ З ТЕПЛИМ БУРШТИНОВИМ СВІТЛОМ (перші 2 — біля майстерні та раменної з кадру №1, без стовпів посеред переднього плану!)
   const lamps: StreetLampSpawn[] = [
-    { x: -16.8, z: 9.2, yaw: -0.95 },
-    { x: -10.8, z: -4.2, yaw: -0.95 },
+    { x: -19.2, z: 8.8, yaw: 2.15 },
+    { x: -12.6, z: -3.6, yaw: 2.15 },
   ];
-  for (let i = 10; i < mainPts.length; i += 24) {
+  for (let i = 36; i < mainPts.length - 16; i += 26) {
     const p = mainPts[i];
-    // Ліхтарі переважно в Місті, біля Клубу та на головних поворотах
     if (p.z < -130 && p.x > 10) continue;
     const nx = p.tz;
     const nz = -p.tx;
-    const lx = p.x - nx * 7.8;
-    const lz = p.z - nz * 7.8;
-    lamps.push({ x: lx, z: lz, yaw: Math.atan2(nx, nz) });
+    const lx = p.x + nx * 8.2;
+    const lz = p.z + nz * 8.2;
+    lamps.push({ x: lx, z: lz, yaw: Math.atan2(-nx, -nz) });
   }
 
   // Припарковані стилізовані авто в міських кишенях (не на стартовому S-вигині, щоб дорога була простора!)
