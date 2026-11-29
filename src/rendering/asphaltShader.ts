@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { fbmPuddleNoise, hash12, valueNoise2D } from '../core/rng';
 import { WeatherPreset } from '../world/weatherPresets';
 
 export interface RoadShaderUniforms {
@@ -9,24 +10,87 @@ export interface RoadShaderUniforms {
   uRainIntensity: { value: number };
   uDryColor: { value: THREE.Color };
   uWetColor: { value: THREE.Color };
-  uCellPitch: { value: number };
-  uRoadWidth: { value: number };
   uCarPos: { value: THREE.Vector2 };
   uCarFwd: { value: THREE.Vector2 };
+  uRoadDataTex: { value: THREE.DataTexture };
+  uWorldSpan: { value: number };
 }
 
 /**
- * Піксельно-воксельний шейдер мокрого асфальту та калюж у стилі @fuzzwaa:
- * - Усі маски квантуються до світового текселя 25x25 см (floor(wp * 4.0) / 4.0)
- * - Калюжі мають чіткий східчастий піксельний край (step замість розмитого градієнта!)
- *   + проміжний вологий піксельний контур + розсип дрібних острівців води
- * - Піксельно-дизеровані бліки фар (біло-блакитні спереду) та стопів (рожево-червоні ззаду!)
+ * Запікає всі важкі процедурні шуми (FBM калюж, піксельне зерно, колію та Баєр-сітку)
+ * ОДИН РАЗ на старті у компактну NearestFilter DataTexture (25 см/піксель).
+ * У фрагментному шейдері 32 виклики хешу замінюються ОДНІЄЮ вибіркою texture2D!
  */
+function buildBakedRoadDataTexture(
+  worldSpan: number,
+  cellPitch: number,
+  roadWidth: number
+): THREE.DataTexture {
+  const texelsPerMeter = 4; // 25x25 см світовий піксель як у @fuzzwaa
+  const size = Math.round(worldSpan * texelsPerMeter);
+  const data = new Uint8Array(size * size * 4);
+  const halfSpan = worldSpan * 0.5;
+
+  let ptr = 0;
+  for (let iy = 0; iy < size; iy++) {
+    const wz = -halfSpan + (iy + 0.5) / texelsPerMeter;
+    const texelY = Math.floor(wz * 4.0);
+    const qz = texelY / 4.0;
+    const gridRelZ = Math.abs((((qz + cellPitch * 2.5) % cellPitch + cellPitch) % cellPitch) - cellPitch * 0.5);
+    const inRoadX = gridRelZ >= cellPitch * 0.5 - roadWidth * 0.5 ? 1 : 0;
+
+    for (let ix = 0; ix < size; ix++) {
+      const wx = -halfSpan + (ix + 0.5) / texelsPerMeter;
+      const texelX = Math.floor(wx * 4.0);
+      const qx = texelX / 4.0;
+
+      // Канал R: точний FBM калюж (ідентичний CPU фізиці коліс!)
+      const pNoise = fbmPuddleNoise(qx, qz);
+
+      // Канал G: піксельне зерно асфальту (-0.05 .. +0.06 -> упаковано у 0..255 навколо 128)
+      const sp1 = hash12(texelX, texelY) >= 0.84 ? 0.055 : 0.0;
+      const sp2 = hash12(texelX + 19.7, texelY + 19.7) >= 0.86 ? 0.045 : 0.0;
+      const speckle = sp1 - sp2;
+
+      // Канал B: макро-варіація + смуги накату коліс
+      const gridRelX = Math.abs((((qx + cellPitch * 2.5) % cellPitch + cellPitch) % cellPitch) - cellPitch * 0.5);
+      const inRoadZ = gridRelX >= cellPitch * 0.5 - roadWidth * 0.5 ? 1 : 0;
+      const distFromCenterX = Math.abs(gridRelX - cellPitch * 0.5);
+      const wheelTrack =
+        Math.exp(-Math.pow((distFromCenterX - 2.6) / 1.4, 2.0)) * (inRoadZ || inRoadX ? 1 : 0) * 0.032;
+      const macro = valueNoise2D(qx * 0.22, qz * 0.22) * 0.08 - 0.04;
+      const shadeDelta = speckle + macro + wheelTrack; // ~ -0.09 .. +0.12
+
+      // Канал A: 2x2 світова шахівниця для піксельних бліків фар у калюжі
+      const mx = ((texelX % 2) + 2) % 2;
+      const my = ((texelY % 2) + 2) % 2;
+      const checker = mx * 0.5 + my * 0.25;
+
+      data[ptr++] = Math.max(0, Math.min(255, Math.round(pNoise * 255)));
+      data[ptr++] = Math.max(0, Math.min(255, Math.round((shadeDelta + 0.15) * (255 / 0.30))));
+      data[ptr++] = Math.max(0, Math.min(255, Math.round(hash12(texelX * 0.7, texelY * 0.7) * 255)));
+      data[ptr++] = Math.round(checker * 255);
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export function createWetAsphaltMaterial(
   initialWeather: WeatherPreset,
   cellPitch: number,
-  roadWidth: number
+  roadWidth: number,
+  worldSpan: number
 ): { material: THREE.MeshStandardMaterial; uniforms: RoadShaderUniforms } {
+  const roadDataTex = buildBakedRoadDataTexture(worldSpan, cellPitch, roadWidth);
+
   const uniforms: RoadShaderUniforms = {
     uTime: { value: 0 },
     uPuddleCoverage: { value: initialWeather.puddleCoverage },
@@ -35,17 +99,17 @@ export function createWetAsphaltMaterial(
     uRainIntensity: { value: initialWeather.precipitation === 'rain' ? 1.0 : 0.0 },
     uDryColor: { value: new THREE.Color(...initialWeather.asphaltDryColor) },
     uWetColor: { value: new THREE.Color(...initialWeather.asphaltWetColor) },
-    uCellPitch: { value: cellPitch },
-    uRoadWidth: { value: roadWidth },
-    uCarPos: { value: new THREE.Vector2(0, 8) },
+    uCarPos: { value: new THREE.Vector2(0.6, -2.5) },
     uCarFwd: { value: new THREE.Vector2(0, -1) },
+    uRoadDataTex: { value: roadDataTex },
+    uWorldSpan: { value: worldSpan },
   };
 
   const material = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     roughness: 0.86,
     metalness: 0.04,
-    envMapIntensity: 0.20, // низьке фонове небо, щоб калюжі лишалися глибоко-темними поза променями фар і ліхтарів!
+    envMapIntensity: 0.20,
   });
 
   material.onBeforeCompile = (shader) => {
@@ -75,106 +139,59 @@ export function createWetAsphaltMaterial(
         uniform float uRainIntensity;
         uniform vec3 uDryColor;
         uniform vec3 uWetColor;
-        uniform float uCellPitch;
-        uniform float uRoadWidth;
         uniform vec2 uCarPos;
         uniform vec2 uCarFwd;
-
-        float hfHash12(vec2 p) {
-          vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
-          p3 += dot(p3, p3.yzx + 33.33);
-          return fract((p3.x + p3.y) * p3.z);
-        }
-
-        float hfValueNoise(vec2 p) {
-          vec2 i = floor(p);
-          vec2 f = fract(p);
-          vec2 u = f * f * (3.0 - 2.0 * f);
-          float a = hfHash12(i);
-          float b = hfHash12(i + vec2(1.0, 0.0));
-          float c = hfHash12(i + vec2(0.0, 1.0));
-          float d = hfHash12(i + vec2(1.0, 1.0));
-          return a + (b - a) * u.x + (c - a) * u.y + (a - b - c + d) * u.x * u.y;
-        }
-
-        float hfFbmPuddle(vec2 qwp) {
-          float v = 0.0;
-          v += 0.50 * hfValueNoise(qwp * 0.11);
-          v += 0.27 * hfValueNoise(qwp * 0.29 + vec2(17.3, -9.1));
-          v += 0.14 * hfValueNoise(qwp * 0.72 + vec2(-5.7, 23.4));
-          v += 0.09 * hfValueNoise(qwp * 1.65 + vec2(3.1, -14.2));
-          return v;
-        }
-
-        // Матриця Баєра 2x2 на світових текселях для фірмового піксель-дизерингу бліків у воді!
-        float hfWorldChecker(vec2 texel) {
-          vec2 m = mod(texel, 2.0);
-          return (m.x * 0.5 + m.y * 0.25);
-        }
+        uniform sampler2D uRoadDataTex;
+        uniform float uWorldSpan;
+        float hfCachedPuddle = 0.0;
         `
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-        // Світовий піксель 25x25 см!
-        vec2 texelId = floor(vWorldPos.xz * 4.0);
-        vec2 qwp = texelId / 4.0;
+        vec2 qwp = floor(vWorldPos.xz * 4.0) / 4.0;
+        vec2 roadUv = (vWorldPos.xz + uWorldSpan * 0.5) / uWorldSpan;
+        vec4 roadData = texture2D(uRoadDataTex, roadUv);
 
-        float pNoise = hfFbmPuddle(qwp);
+        float pNoise = roadData.r;
+        float shadeDelta = roadData.g * 0.30 - 0.15;
+        float randSeed = roadData.b;
+        float checker = roadData.a;
+
         float pThresh = 0.70 - uPuddleCoverage * 0.34;
         float puddle = uPuddleCoverage > 0.01 ? step(pThresh, pNoise) : 0.0;
-        // Проміжна волога облямівка (2–4 пікселі навколо калюжі як у @fuzzwaa!)
+        hfCachedPuddle = puddle;
         float dampRim = uPuddleCoverage > 0.01 ? step(pThresh - 0.042, pNoise) * (1.0 - puddle) : 0.0;
 
-        // Піксельне зерно асфальту + легкі поздовжні сліди колії по смугах руху
-        float speckle = (step(0.84, hfHash12(texelId)) * 0.055) - (step(0.86, hfHash12(texelId + 19.7)) * 0.045);
-        vec2 gridRel = abs(mod(qwp + uCellPitch * 2.5, uCellPitch) - uCellPitch * 0.5);
-        float inRoadZ = step(uCellPitch * 0.5 - uRoadWidth * 0.5, gridRel.x);
-        float inRoadX = step(uCellPitch * 0.5 - uRoadWidth * 0.5, gridRel.y);
-
-        // Ледь помітні світліші смуги накату коліс уздовж дороги як на скріншоті @fuzzwaa
-        float distFromCenterX = abs(gridRel.x - uCellPitch * 0.5);
-        float wheelTrackZ = exp(-pow((distFromCenterX - 2.6) / 1.4, 2.0)) * inRoadZ;
-        float macroShade = hfValueNoise(qwp * 0.22) * 0.08 - 0.04;
-
-        vec3 baseAsphalt = uDryColor + vec3(speckle + macroShade + wheelTrackZ * 0.032);
+        vec3 baseAsphalt = uDryColor + vec3(shadeDelta);
         baseAsphalt = mix(baseAsphalt, baseAsphalt * 0.85, uWetness * 0.45);
-
-        // Вологий піксельний контур навколо калюжі
         baseAsphalt = mix(baseAsphalt, mix(baseAsphalt * 0.70, uWetColor * 1.35, 0.45), dampRim * (1.0 - uIceMode));
 
-        // Глибина й піксельні світлові бліки всередині калюжі
         vec3 puddleCol = uWetColor;
-        float checker = hfWorldChecker(texelId);
 
-        // 1) Відблиск передніх фар гравця (холодно-блакитний з піксельним дизерингом по краю)
+        // Відблиск передніх фар та стопів гравця (супер-швидка векторна математика)
         vec2 toFrag = qwp - uCarPos;
         float fwdDist = dot(toFrag, uCarFwd);
-        float sideDist = length(toFrag - uCarFwd * fwdDist);
-        if (fwdDist > 0.4 && fwdDist < 20.0) {
-          float coneW = 1.2 + fwdDist * 0.30;
-          float rawSpec = (1.0 - smoothstep(coneW * 0.35, coneW, sideDist)) * (1.0 - fwdDist / 20.0);
-          float pixelSpec = step(0.22 + checker * 0.35, rawSpec);
-          puddleCol += vec3(0.32, 0.40, 0.58) * (rawSpec * 0.65 + pixelSpec * 0.45);
-          baseAsphalt += vec3(0.10, 0.13, 0.20) * pixelSpec * 0.55;
+        if (fwdDist > -9.5 && fwdDist < 20.0) {
+          float sideDist = length(toFrag - uCarFwd * fwdDist);
+          if (fwdDist > 0.4) {
+            float coneW = 1.2 + fwdDist * 0.30;
+            float rawSpec = (1.0 - smoothstep(coneW * 0.35, coneW, sideDist)) * (1.0 - fwdDist * 0.05);
+            float pixelSpec = step(0.22 + checker * 0.35, rawSpec);
+            puddleCol += vec3(0.32, 0.40, 0.58) * (rawSpec * 0.65 + pixelSpec * 0.45);
+            baseAsphalt += vec3(0.10, 0.13, 0.20) * pixelSpec * 0.55;
+          } else if (fwdDist < -0.5) {
+            float backDist = -fwdDist;
+            float tailSpec = (1.0 - smoothstep(0.8, 4.8, sideDist)) * (1.0 - backDist / 9.5);
+            float pixelTail = step(0.25 + checker * 0.38, tailSpec);
+            puddleCol += vec3(0.55, 0.16, 0.30) * (tailSpec * 0.75 + pixelTail * 0.45);
+            baseAsphalt += vec3(0.28, 0.08, 0.16) * tailSpec * 0.70;
+          }
         }
 
-        // 2) Рожево-червоний відблиск стоп-сигналів позаду авто у мокрому асфальті та калюжі (фірмовий акцент @fuzzwaa!)
-        if (fwdDist < -0.5 && fwdDist > -9.5) {
-          float backDist = -fwdDist;
-          float tailSpec = (1.0 - smoothstep(0.8, 4.8, sideDist)) * (1.0 - backDist / 9.5);
-          float pixelTail = step(0.25 + checker * 0.38, tailSpec);
-          puddleCol += vec3(0.55, 0.16, 0.30) * (tailSpec * 0.75 + pixelTail * 0.45);
-          baseAsphalt += vec3(0.28, 0.08, 0.16) * tailSpec * 0.70;
-        }
-
-        // 3) Піксельні іскорки крапель дощу на воді
         if (uRainIntensity > 0.1 && uIceMode < 0.5 && puddle > 0.5) {
-          vec2 dropCell = floor(qwp * 1.5);
-          float seed = hfHash12(dropCell);
-          float phase = fract(uTime * 1.6 + seed * 19.3);
-          float isCenter = step(0.92, hfHash12(texelId + floor(uTime * 6.0)));
-          puddleCol += vec3(0.18, 0.22, 0.32) * isCenter * (1.0 - phase) * uRainIntensity;
+          float blink = step(0.965, fract(randSeed * 13.7 + floor(uTime * 6.0) * 0.173));
+          puddleCol += vec3(0.18, 0.22, 0.32) * blink * uRainIntensity;
         }
 
         diffuseColor.rgb = mix(baseAsphalt, puddleCol, puddle);
@@ -183,12 +200,9 @@ export function createWetAsphaltMaterial(
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        vec2 qwpR = floor(vWorldPos.xz * 4.0) / 4.0;
-        float pNoiseR = hfFbmPuddle(qwpR);
-        float puddleR = uPuddleCoverage > 0.01 ? step(0.70 - uPuddleCoverage * 0.34, pNoiseR) : 0.0;
         float baseR = mix(0.88, 0.62, uWetness);
         float targetPuddleR = mix(0.06, 0.03, uIceMode);
-        roughnessFactor = mix(baseR, targetPuddleR, puddleR);
+        roughnessFactor = mix(baseR, targetPuddleR, hfCachedPuddle);
         `
       );
   };
@@ -201,7 +215,7 @@ export function buildProceduralNightEnvMap(renderer: THREE.WebGLRenderer): THREE
   const envScene = new THREE.Scene();
   envScene.background = new THREE.Color(0x202942);
 
-  const skyGeo = new THREE.SphereGeometry(40, 24, 16);
+  const skyGeo = new THREE.SphereGeometry(40, 16, 12);
   const skyMat = new THREE.MeshBasicMaterial({
     color: 0x2a3656,
     side: THREE.BackSide,
@@ -209,21 +223,21 @@ export function buildProceduralNightEnvMap(renderer: THREE.WebGLRenderer): THREE
   envScene.add(new THREE.Mesh(skyGeo, skyMat));
 
   const glowColors = [0xffc878, 0x82baff, 0xff5c8a, 0xffe4ad, 0x6ce0ff];
-  for (let i = 0; i < 18; i++) {
-    const angle = (i / 18) * Math.PI * 2;
+  for (let i = 0; i < 12; i++) {
+    const angle = (i / 12) * Math.PI * 2;
     const panel = new THREE.Mesh(
-      new THREE.PlaneGeometry(7, 10),
+      new THREE.PlaneGeometry(8, 10),
       new THREE.MeshBasicMaterial({
         color: glowColors[i % glowColors.length],
         side: THREE.DoubleSide,
       })
     );
-    panel.position.set(Math.cos(angle) * 28, 3 + (i % 3) * 3, Math.sin(angle) * 28);
+    panel.position.set(Math.cos(angle) * 28, 4, Math.sin(angle) * 28);
     panel.lookAt(0, 2, 0);
     envScene.add(panel);
   }
 
-  const rt = pmrem.fromScene(envScene, 0.035);
+  const rt = pmrem.fromScene(envScene, 0.04);
   pmrem.dispose();
   skyGeo.dispose();
   skyMat.dispose();

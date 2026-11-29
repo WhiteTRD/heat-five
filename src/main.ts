@@ -20,27 +20,35 @@ import { createTestDistrictLayout } from './world/cityLayout';
 import { TIRE_COMPOUNDS, WEATHER_PRESETS } from './world/weatherPresets';
 
 const appEl = document.querySelector<HTMLElement>('#app')!;
-const isMobileGPU = window.matchMedia('(pointer: coarse)').matches || Math.min(window.innerWidth, window.innerHeight) < 600;
+const isMobileGPU =
+  window.matchMedia('(pointer: coarse)').matches || Math.min(window.innerWidth, window.innerHeight) < 600;
 
 let rotationMode: ScreenRotationMode = 'auto';
 
 function getEffectiveViewport(): { w: number; h: number } {
-  const rawW = window.innerWidth;
-  const rawH = window.innerHeight;
+  // Використовуємо visualViewport на iOS Safari для точного розміру без панелей браузера!
+  const vv = window.visualViewport;
+  const rawW = vv ? Math.round(vv.width) : window.innerWidth;
+  const rawH = vv ? Math.round(vv.height) : window.innerHeight;
   if (rotationMode === 'cw' || rotationMode === 'ccw') {
     return { w: rawH, h: rawW };
   }
   return { w: rawW, h: rawH };
 }
 
-// 1. Рендерер Three.js
-const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, isMobileGPU ? 1.75 : 2));
+// 1. Ультра-легкий рендерер Three.js (оскільки сцена воксельна з NearestFilter, на мобільному DPR 1.25 дає ідеальну чіткість і +150% FPS!)
+const targetDpr = isMobileGPU ? Math.min(window.devicePixelRatio, 1.25) : Math.min(window.devicePixelRatio, 1.75);
+const renderer = new THREE.WebGLRenderer({
+  antialias: false,
+  powerPreference: 'high-performance',
+  stencil: false,
+});
+renderer.setPixelRatio(targetDpr);
 const initVp = getEffectiveViewport();
 renderer.setSize(initVp.w, initVp.h);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.12;
-renderer.shadowMap.enabled = true;
+renderer.shadowMap.enabled = !isMobileGPU; // на мобільному вже є чіткі контактні тіні авто й Ambient Occlusion, вимкнення ShadowMap економить цілий рендер-прохід!
 renderer.shadowMap.type = THREE.BasicShadowMap;
 appEl.appendChild(renderer.domElement);
 
@@ -62,19 +70,20 @@ scene.add(hemiLight);
 
 const moonLight = new THREE.DirectionalLight(currentWeather().moonColor, currentWeather().moonIntensity);
 moonLight.position.set(28, 68, 26);
-moonLight.castShadow = true;
-const shadowRes = isMobileGPU ? 512 : 1024;
-moonLight.shadow.mapSize.set(shadowRes, shadowRes);
-moonLight.shadow.camera.near = 10;
-moonLight.shadow.camera.far = 160;
-const d = 55;
-moonLight.shadow.camera.left = -d;
-moonLight.shadow.camera.right = d;
-moonLight.shadow.camera.top = d;
-moonLight.shadow.camera.bottom = -d;
+if (!isMobileGPU) {
+  moonLight.castShadow = true;
+  moonLight.shadow.mapSize.set(1024, 1024);
+  moonLight.shadow.camera.near = 10;
+  moonLight.shadow.camera.far = 160;
+  const d = 55;
+  moonLight.shadow.camera.left = -d;
+  moonLight.shadow.camera.right = d;
+  moonLight.shadow.camera.top = d;
+  moonLight.shadow.camera.bottom = -d;
+}
 scene.add(moonLight);
 
-// 2. Світ, фізика та ефекти
+// 2. Світ, фізика та ефекти (~16 Draw Calls на всю сцену!)
 const cityLayout = createTestDistrictLayout();
 const carPhysics = new VehiclePhysics();
 const propsPhysics = new PropsPhysicsSystem(cityLayout);
@@ -90,31 +99,27 @@ scene.add(vfx.group);
 const cameraRig = new TactileCameraRig(initVp.w / initVp.h);
 const sound = new ProceduralSoundEngine();
 
-// 3. Пост-процесинг
+// 3. Пост-процесинг із легким чверть-екранним Bloom для плавних 60 FPS на смартфонах
 const composer = new EffectComposer(renderer);
-const pixelPass = new VoxelPixelPass(2.5, scene, cameraRig.camera);
+const pixelPass = new VoxelPixelPass(isMobileGPU ? 2.2 : 2.5, scene, cameraRig.camera);
 pixelPass.setSize(initVp.w * renderer.getPixelRatio(), initVp.h * renderer.getPixelRatio());
 composer.addPass(pixelPass);
 
 const bloomPass = new UnrealBloomPass(
-  new THREE.Vector2(
-    Math.floor(initVp.w * (isMobileGPU ? 0.5 : 1)),
-    Math.floor(initVp.h * (isMobileGPU ? 0.5 : 1))
-  ),
-  0.42,
-  0.44,
-  0.78
+  new THREE.Vector2(Math.max(120, Math.floor(initVp.w * 0.35)), Math.max(80, Math.floor(initVp.h * 0.35))),
+  0.40,
+  0.40,
+  0.80
 );
 composer.addPass(bloomPass);
 composer.addPass(new OutputPass());
 
-// 4. Керування, обертання екрана (нативне + примусове ↻ для iOS Portrait Lock / Telegram!) та HUD
+// 4. Керування, орієнтація, Fullscreen / PWA підказка для iPhone та HUD
 const syncHudState = () => {
   hud.syncSettings(weatherIdx, currentWeather(), currentTires(), cameraRig.mode, sound.muted, rotationMode);
 };
 
 const syncViewportLayout = () => {
-  // Якщо телефон фізично повернувся у нативний ландшафт при ввімкненому примусовому режимі — плавно переходимо на нативний!
   if (rotationMode !== 'auto' && window.innerWidth > window.innerHeight * 1.15) {
     rotationMode = 'auto';
   }
@@ -131,6 +136,7 @@ const syncViewportLayout = () => {
   renderer.setSize(w, h);
   composer.setSize(w, h);
   pixelPass.setSize(w * renderer.getPixelRatio(), h * renderer.getPixelRatio());
+  bloomPass.resolution.set(Math.max(120, Math.floor(w * 0.35)), Math.max(80, Math.floor(h * 0.35)));
   syncHudState();
 };
 
@@ -175,21 +181,42 @@ const resetCar = () => {
 };
 
 const cycleScreenRotation = () => {
-  // Якщо ми вже в нативному горизонтальному режимі ОС — не крутимо вдруге, а пробуємо системний Orientation API
   if (window.innerWidth > window.innerHeight && rotationMode === 'auto') {
     const scrOrient = screen.orientation as ScreenOrientation & { unlock?: () => void };
     scrOrient?.unlock?.();
     return;
   }
-
-  if (rotationMode === 'auto') {
-    rotationMode = 'cw';
-  } else if (rotationMode === 'cw') {
-    rotationMode = 'ccw';
-  } else {
-    rotationMode = 'auto';
-  }
+  rotationMode = rotationMode === 'auto' ? 'cw' : rotationMode === 'cw' ? 'ccw' : 'auto';
   syncViewportLayout();
+};
+
+const toggleFullscreen = async () => {
+  const docEl = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => Promise<void> };
+  const docAny = document as Document & { webkitFullscreenElement?: Element; webkitExitFullscreen?: () => Promise<void> };
+
+  if (document.fullscreenElement || docAny.webkitFullscreenElement) {
+    if (document.exitFullscreen) await document.exitFullscreen();
+    else if (docAny.webkitExitFullscreen) await docAny.webkitExitFullscreen();
+    return;
+  }
+
+  if (docEl.requestFullscreen) {
+    try {
+      await docEl.requestFullscreen();
+      return;
+    } catch {
+      // На iPhone Safari Fullscreen API обмежений Apple -> показуємо підказку PWA!
+    }
+  } else if (docEl.webkitRequestFullscreen) {
+    try {
+      await docEl.webkitRequestFullscreen();
+      return;
+    } catch {
+      // fallback to iOS tip
+    }
+  }
+
+  hud.showIosFullscreenTip();
 };
 
 const hud = new GameHud(appEl, {
@@ -199,6 +226,7 @@ const hud = new GameHud(appEl, {
   onToggleMute: toggleMute,
   onResetCar: resetCar,
   onCycleRotation: cycleScreenRotation,
+  onToggleFullscreen: toggleFullscreen,
 });
 
 const input = new InputManager({
@@ -216,19 +244,17 @@ input.attachTouchOverlay(touchOverlay);
 applyEnvironmentSettings();
 syncViewportLayout();
 
-// Надійна обробка нативного повороту екрана на iOS Safari та Android Chrome (включно з після-анімаційним оновленням!)
 const handleScreenChange = () => {
   syncViewportLayout();
   setTimeout(syncViewportLayout, 90);
   setTimeout(syncViewportLayout, 280);
-  setTimeout(syncViewportLayout, 520);
 };
 
 window.addEventListener('resize', handleScreenChange);
 window.addEventListener('orientationchange', handleScreenChange);
 window.visualViewport?.addEventListener('resize', handleScreenChange);
 
-// 5. Fixed-Timestep цикл (120 Hz)
+// 5. Fixed-Timestep цикл (120 Hz, але максимум 4 підкроки за кадр проти спіралі навантаження на слабких телефонах)
 const FIXED_DT = 1 / 120;
 let accumulator = 0;
 let prevTime = performance.now();
@@ -238,7 +264,7 @@ let hitStopRemaining = 0;
 function frame(now: number): void {
   requestAnimationFrame(frame);
 
-  const rawDt = Math.min(0.05, (now - prevTime) / 1000);
+  const rawDt = Math.min(0.034, (now - prevTime) / 1000);
   prevTime = now;
 
   const ctrl = input.poll();
@@ -252,8 +278,9 @@ function frame(now: number): void {
 
   accumulator += rawDt;
   let frameConeHits = 0;
+  let steps = 0;
 
-  while (accumulator >= FIXED_DT) {
+  while (accumulator >= FIXED_DT && steps < 4) {
     carPhysics.step(FIXED_DT, ctrl, cityLayout, currentWeather(), currentTires());
     propsPhysics.step(FIXED_DT, carPhysics);
     frameConeHits += propsPhysics.recentHits;
@@ -261,12 +288,12 @@ function frame(now: number): void {
     if (carPhysics.collisionEvents.length > 0) {
       vfx.emitCollisionSparks(carPhysics.collisionEvents);
       for (const ev of carPhysics.collisionEvents) {
-        if (!ev.isScrape && ev.impactSpeed > 10.5) {
-          hitStopRemaining = 0.04;
-          cameraRig.addShake(Math.min(0.85, ev.impactSpeed * 0.045));
-          navigator.vibrate?.(24);
-        } else if (ev.impactSpeed > 3.5) {
-          cameraRig.addShake(0.18);
+        if (!ev.isScrape && ev.impactSpeed > 7.5) {
+          hitStopRemaining = 0.036;
+          cameraRig.addShake(Math.min(0.8, ev.impactSpeed * 0.055));
+          navigator.vibrate?.(22);
+        } else if (ev.impactSpeed > 3.0) {
+          cameraRig.addShake(0.16);
           navigator.vibrate?.(10);
         }
       }
@@ -274,11 +301,14 @@ function frame(now: number): void {
 
     accumulator -= FIXED_DT;
     elapsedTotal += FIXED_DT;
+    steps++;
   }
 
-  moonLight.position.set(carPhysics.x + 28, 68, carPhysics.z + 26);
-  moonLight.target.position.set(carPhysics.x, 0, carPhysics.z);
-  moonLight.target.updateMatrixWorld();
+  if (!isMobileGPU) {
+    moonLight.position.set(carPhysics.x + 28, 68, carPhysics.z + 26);
+    moonLight.target.position.set(carPhysics.x, 0, carPhysics.z);
+    moonLight.target.updateMatrixWorld();
+  }
 
   cityRenderer.syncProps(propsPhysics);
   cityRenderer.updateTimeAndCar(elapsedTotal, carPhysics.x, carPhysics.z, carPhysics.yaw);

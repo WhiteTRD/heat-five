@@ -10,6 +10,7 @@ export interface HudCallbacks {
   onToggleMute: () => void;
   onResetCar: () => void;
   onCycleRotation: () => void;
+  onToggleFullscreen: () => void;
 }
 
 export class GameHud {
@@ -17,6 +18,8 @@ export class GameHud {
   private envPanelEl!: HTMLElement;
   private drawerToggleBtn!: HTMLButtonElement;
   private rotateBtnEl!: HTMLButtonElement;
+  private fsBtnEl!: HTMLButtonElement;
+  private iosTipEl!: HTMLElement;
   private speedEl!: HTMLElement;
   private gearEl!: HTMLElement;
   private rpmBarEl!: HTMLElement;
@@ -34,6 +37,7 @@ export class GameHud {
   private weatherBtns: HTMLButtonElement[] = [];
   private wheelDots: HTMLElement[] = [];
   private mobileDrawerOpen = false;
+  private iosTipTimer: number | null = null;
 
   constructor(mount: HTMLElement, cb: HudCallbacks) {
     this.root = document.createElement('div');
@@ -43,9 +47,9 @@ export class GameHud {
         <div class="hf-panel hf-env-panel" id="hf-env-panel">
           <div class="hf-brand-row">
             <span class="hf-badge">HEAT FIVE</span>
-            <span class="hf-phase-tag">ФАЗА 1</span>
-            <button class="hf-rotate-btn" id="hf-rotate-btn" type="button" title="Повернути екран у горизонтальний або вертикальний режим">↻ Екран</button>
-            <button class="hf-drawer-toggle" id="hf-drawer-toggle" type="button" aria-label="Налаштування погоди та шин">⚙ Опції</button>
+            <button class="hf-fs-btn" id="hf-fs-btn" type="button" title="На весь екран без адресного рядка">⛶ Екран</button>
+            <button class="hf-rotate-btn" id="hf-rotate-btn" type="button" title="Повернути екран">↻</button>
+            <button class="hf-drawer-toggle" id="hf-drawer-toggle" type="button">⚙</button>
           </div>
 
           <div class="hf-drawer-body" id="hf-drawer-body">
@@ -66,9 +70,9 @@ export class GameHud {
         <div class="hf-right-hud-stack">
           <div class="hf-panel hf-score-panel">
             <div class="hf-score-top-line">
-              <div>
-                <div class="hf-score-label">ОЧКИ СТИЛЮ</div>
-                <div class="hf-score-value" id="hf-score-val">0</div>
+              <div class="hf-score-inline-wrap">
+                <span class="hf-score-label">ОЧКИ</span>
+                <span class="hf-score-value" id="hf-score-val">0</span>
               </div>
               <div class="hf-combo-box" id="hf-combo-box">
                 <span class="hf-combo-pts" id="hf-combo-val">+0</span>
@@ -83,7 +87,7 @@ export class GameHud {
           </div>
 
           <div class="hf-panel hf-telemetry-panel hf-telemetry-compact-mobile">
-            <div class="hf-tires-widget" title="Телеметрія зчеплення 4 коліс у реальному часі">
+            <div class="hf-tires-widget" title="Телеметрія 4 коліс">
               <div class="hf-chassis-outline">
                 <div class="hf-wheel-dot fl" id="hf-w-0"></div>
                 <div class="hf-wheel-dot fr" id="hf-w-1"></div>
@@ -97,21 +101,27 @@ export class GameHud {
               <div class="hf-speed-row">
                 <span class="hf-speed-num" id="hf-speed-num">0</span>
                 <div class="hf-speed-meta">
-                  <span class="hf-unit">КМ/ГОД</span>
+                  <span class="hf-unit">КМ/Г</span>
                   <span class="hf-gear" id="hf-gear">1</span>
                 </div>
               </div>
-              <div class="hf-bar-group">
-                <span class="hf-bar-label">RPM</span>
-                <div class="hf-bar-track"><div class="hf-bar-fill rpm" id="hf-rpm-bar"></div></div>
-              </div>
-              <div class="hf-bar-group">
-                <span class="hf-bar-label">НІТРО</span>
-                <div class="hf-bar-track"><div class="hf-bar-fill nitro" id="hf-nitro-bar"></div></div>
+              <div class="hf-bars-wrap">
+                <div class="hf-bar-group">
+                  <span class="hf-bar-label">RPM</span>
+                  <div class="hf-bar-track"><div class="hf-bar-fill rpm" id="hf-rpm-bar"></div></div>
+                </div>
+                <div class="hf-bar-group">
+                  <span class="hf-bar-label">NOS</span>
+                  <div class="hf-bar-track"><div class="hf-bar-fill nitro" id="hf-nitro-bar"></div></div>
+                </div>
               </div>
             </div>
           </div>
         </div>
+      </div>
+
+      <div class="hf-ios-tip" id="hf-ios-tip">
+        Щоб прибрати рамки браузера Safari на iPhone: натисни <b>Поділитися ⬆</b> → <b>На початковий екран</b> (гра відкриється на 100% екрана як додаток!).
       </div>
 
       <div class="hf-surface-alert" id="hf-surface-alert"></div>
@@ -130,13 +140,17 @@ export class GameHud {
     this.envPanelEl = this.root.querySelector('#hf-env-panel')!;
     this.drawerToggleBtn = this.root.querySelector('#hf-drawer-toggle') as HTMLButtonElement;
     this.rotateBtnEl = this.root.querySelector('#hf-rotate-btn') as HTMLButtonElement;
+    this.fsBtnEl = this.root.querySelector('#hf-fs-btn') as HTMLButtonElement;
+    this.iosTipEl = this.root.querySelector('#hf-ios-tip')!;
 
     this.rotateBtnEl.addEventListener('click', () => cb.onCycleRotation());
+    this.fsBtnEl.addEventListener('click', () => cb.onToggleFullscreen());
+    this.iosTipEl.addEventListener('click', () => this.iosTipEl.classList.remove('show'));
 
     this.drawerToggleBtn.addEventListener('click', () => {
       this.mobileDrawerOpen = !this.mobileDrawerOpen;
       this.envPanelEl.classList.toggle('drawer-open', this.mobileDrawerOpen);
-      this.drawerToggleBtn.textContent = this.mobileDrawerOpen ? '✕ Закрити' : '⚙ Опції';
+      this.drawerToggleBtn.textContent = this.mobileDrawerOpen ? '✕' : '⚙';
     });
 
     const tabsEl = this.root.querySelector('#hf-weather-tabs')!;
@@ -179,6 +193,14 @@ export class GameHud {
     resetMobBtn.addEventListener('click', () => cb.onResetCar());
   }
 
+  showIosFullscreenTip(): void {
+    this.iosTipEl.classList.add('show');
+    if (this.iosTipTimer !== null) window.clearTimeout(this.iosTipTimer);
+    this.iosTipTimer = window.setTimeout(() => {
+      this.iosTipEl.classList.remove('show');
+    }, 6500);
+  }
+
   syncSettings(
     weatherIdx: number,
     weather: WeatherPreset,
@@ -202,16 +224,8 @@ export class GameHud {
     if (camMob) camMob.textContent = camText;
     if (muteMob) muteMob.textContent = muteText;
 
-    if (rotMode === 'auto') {
-      this.rotateBtnEl.textContent = '↻ Альбом';
-      this.rotateBtnEl.classList.remove('active');
-    } else if (rotMode === 'cw') {
-      this.rotateBtnEl.textContent = '↻ Альбом 1';
-      this.rotateBtnEl.classList.add('active');
-    } else {
-      this.rotateBtnEl.textContent = '↺ Альбом 2';
-      this.rotateBtnEl.classList.add('active');
-    }
+    this.rotateBtnEl.classList.toggle('active', rotMode !== 'auto');
+    this.rotateBtnEl.textContent = rotMode === 'ccw' ? '↺' : '↻';
 
     void TIRE_COMPOUNDS;
   }

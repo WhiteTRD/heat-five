@@ -8,8 +8,8 @@ export class TactileCameraRig {
   public mode: CameraMode = 'fixed';
 
   private aspect: number;
-  private baseViewHeight = 34;
-  private readonly minViewWidth = 26.5; // гарантує видимість обох тротуарів і вікон на вузькому екрані смартфона!
+  private baseViewHeight = 35;
+  private readonly minViewWidth = 26.5;
   private currentZoom = 1.0;
 
   private lookTarget = new THREE.Vector3();
@@ -41,9 +41,17 @@ export class TactileCameraRig {
   }
 
   private applyFrustum(): void {
-    // У портретній орієнтації смартфона автоматично розширюємо вертикальний огляд, щоб вулиця і будинки влазили по ширині
-    const requiredHeightForWidth = this.minViewWidth / Math.max(0.35, this.aspect);
-    const effectiveBaseHeight = Math.max(this.baseViewHeight, requiredHeightForWidth);
+    // 1) У портретному режимі гарантуємо достатню ширину вулиці (minViewWidth)
+    const requiredHeightForPortrait = this.minViewWidth / Math.max(0.35, this.aspect);
+
+    // 2) У вузькому по висоті iPhone Safari Landscape (aspect 2.1..3.2, де панель адреси з'їдає висоту!)
+    // плавно віддаляємо камеру по вертикалі (до 45 м), щоб не було ефекту «вузької щілини»!
+    let wideBonusHeight = 0;
+    if (this.aspect > 1.75) {
+      wideBonusHeight = Math.min(11.0, (this.aspect - 1.75) * 8.5);
+    }
+
+    const effectiveBaseHeight = Math.max(this.baseViewHeight + wideBonusHeight, requiredHeightForPortrait);
     const halfH = (effectiveBaseHeight / this.currentZoom) * 0.5;
     const halfW = halfH * this.aspect;
 
@@ -58,11 +66,11 @@ export class TactileCameraRig {
     this.shakeTime += dt * 40;
     this.shakeTrauma = Math.max(0, this.shakeTrauma - dt * 2.8);
     const shakePow = this.shakeTrauma * this.shakeTrauma;
-    const shakeX = Math.sin(this.shakeTime * 1.7) * shakePow * 0.75;
-    const shakeZ = Math.cos(this.shakeTime * 2.3) * shakePow * 0.75;
+    const shakeX = Math.sin(this.shakeTime * 1.7) * shakePow * 0.7;
+    const shakeZ = Math.cos(this.shakeTime * 2.3) * shakePow * 0.7;
 
-    const speedRatio = Math.min(1.2, car.speedKmh / 185);
-    const targetZoom = (car.isBoosting ? 0.84 : 1.0) - speedRatio * 0.16;
+    const speedRatio = Math.min(1.2, car.speedKmh / 110);
+    const targetZoom = (car.isBoosting ? 0.86 : 1.0) - speedRatio * 0.14;
     if (Math.abs(this.currentZoom - targetZoom) > 0.002) {
       this.currentZoom += (targetZoom - this.currentZoom) * Math.min(1, dt * 4.2);
       this.applyFrustum();
@@ -73,12 +81,13 @@ export class TactileCameraRig {
     const camY = Math.cos(pitchRad) * camDist;
     const camHoriz = Math.sin(pitchRad) * camDist;
 
-    // У вертикальному режимі смартфона трохи піднімаємо фокус над педалями/стіком
     const portraitShift = this.aspect < 0.85 ? 2.4 : 0;
 
     if (this.mode === 'fixed') {
-      const targetLAX = car.vx * 0.28;
-      const targetLAZ = car.vz * 0.28;
+      // Сильніший Look-Ahead у горизонтальному мобільному режимі, щоб завжди бачити перехрестя попереду!
+      const lookMult = this.aspect > 1.75 ? 0.52 : 0.38;
+      const targetLAX = car.vx * lookMult;
+      const targetLAZ = car.vz * lookMult;
       this.smoothLookAheadX += (targetLAX - this.smoothLookAheadX) * Math.min(1, dt * 5.0);
       this.smoothLookAheadZ += (targetLAZ - this.smoothLookAheadZ) * Math.min(1, dt * 5.0);
 
@@ -98,7 +107,7 @@ export class TactileCameraRig {
 
       const fwdX = -Math.sin(this.smoothChaseYaw);
       const fwdZ = -Math.cos(this.smoothChaseYaw);
-      const lookAhead = 4.5 + speedRatio * 5.0 - portraitShift * 0.6;
+      const lookAhead = 5.0 + speedRatio * 5.5 - portraitShift * 0.5;
 
       const focusX = car.x + fwdX * lookAhead + shakeX;
       const focusZ = car.z + fwdZ * lookAhead + shakeZ;

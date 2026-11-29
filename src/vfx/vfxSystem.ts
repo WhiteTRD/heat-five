@@ -269,9 +269,11 @@ export class VfxSystem {
       }
     }
 
+    let anyPuffUpdated = false;
     for (let i = 0; i < this.maxPuffs; i++) {
       const p = this.puffs[i];
       if (!p.alive) continue;
+      anyPuffUpdated = true;
       p.age += dt;
       if (p.age >= p.maxAge) {
         p.alive = false;
@@ -293,12 +295,16 @@ export class VfxSystem {
       this.dummy.updateMatrix();
       this.puffMesh.setMatrixAt(i, this.dummy.matrix);
     }
-    this.puffMesh.instanceMatrix.needsUpdate = true;
-    if (this.puffMesh.instanceColor) this.puffMesh.instanceColor.needsUpdate = true;
+    if (anyPuffUpdated) {
+      this.puffMesh.instanceMatrix.needsUpdate = true;
+      if (this.puffMesh.instanceColor) this.puffMesh.instanceColor.needsUpdate = true;
+    }
 
+    let anySparkUpdated = false;
     for (let i = 0; i < this.maxSparks; i++) {
       const s = this.sparks[i];
       if (!s.alive) continue;
+      anySparkUpdated = true;
       s.age += dt;
       if (s.age >= s.maxAge) {
         s.alive = false;
@@ -324,7 +330,9 @@ export class VfxSystem {
       this.dummy.updateMatrix();
       this.sparkMesh.setMatrixAt(i, this.dummy.matrix);
     }
-    this.sparkMesh.instanceMatrix.needsUpdate = true;
+    if (anySparkUpdated) {
+      this.sparkMesh.instanceMatrix.needsUpdate = true;
+    }
 
     // 1-піксельні атмосферні краплі/сніжинки
     this.precipMesh.visible = weather.precipitation !== 'none';

@@ -33,6 +33,7 @@ export interface StreetProp {
 export class PropsPhysicsSystem {
   public props: StreetProp[] = [];
   public recentHits = 0;
+  public dirtyMatrices = true;
 
   constructor(layout: CityDistrictLayout, seed = 90210) {
     const rng = new SeededRNG(seed);
@@ -135,10 +136,12 @@ export class PropsPhysicsSystem {
       p.awake = false;
       p.sleepTimer = 0;
     }
+    this.dirtyMatrices = true;
   }
 
   step(dt: number, car: VehiclePhysics): void {
     this.recentHits = 0;
+    let anyMoved = false;
     const carHitRadius = 1.48;
 
     for (let i = 0; i < this.props.length; i++) {
@@ -172,6 +175,7 @@ export class PropsPhysicsSystem {
       }
 
       if (!p.awake) continue;
+      anyMoved = true;
 
       p.vy -= 21.0 * dt;
       p.x += p.vx * dt;
@@ -211,6 +215,9 @@ export class PropsPhysicsSystem {
           p.sleepTimer = 0;
         }
       }
+    }
+    if (anyMoved) {
+      this.dirtyMatrices = true;
     }
   }
 }
